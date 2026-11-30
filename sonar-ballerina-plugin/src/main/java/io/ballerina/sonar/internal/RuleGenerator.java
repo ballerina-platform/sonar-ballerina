@@ -25,7 +25,9 @@ import org.sonar.api.config.Configuration;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.Reader;
 import java.io.StringReader;
+import java.io.Writer;
 import java.net.Authenticator;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
@@ -37,6 +39,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
@@ -55,7 +58,8 @@ import java.util.stream.Collectors;
  * request asks for every rule up to the distribution and scan tool versions set by the
  * {@value #DISTRIBUTION_PROPERTY} and {@value #SCAN_TOOL_VERSION_PROPERTY} server properties, both {@value #LATEST}
  * by default, including deprecated and removed rules. When the file cannot be loaded, the rules are loaded from the
- * copy cached by the last successful fetch, and failing that, from the snapshot bundled with the plugin.
+ * copy cached by the last successful fetch of the same request, and failing that, from the snapshot bundled with the
+ * plugin.
  */
 public final class RuleGenerator {
 
@@ -72,7 +76,8 @@ public final class RuleGenerator {
     static final String PROXY_PASSWORD_PROPERTY = "http.proxyPassword";
 
     static final String CACHE_FILE = "rule-info-v1.json";
-    static final String ETAG_FILE = "rule-info-v1.etag";
+    // The request URI and ETag of the cached rule-info.json
+    static final String CACHE_INFO_FILE = "rule-info-v1.properties";
     // The cache files written by earlier plugin versions, in formats this version does not read
     static final List<String> LEGACY_CACHE_FILES = List.of("rule-cache.json", "rule-info.json");
 
@@ -108,10 +113,9 @@ public final class RuleGenerator {
      */
     public synchronized List<RuleMetadata> loadRules(Configuration configuration) throws SonarBallerinaException {
         if (rules == null) {
-            Optional<Path> ruleInfoFile = configuration.get(RULE_INFO_FILE_PROPERTY)
+            Optional<String> ruleInfoFile = configuration.get(RULE_INFO_FILE_PROPERTY)
                     .map(String::strip)
-                    .filter(path -> !path.isEmpty())
-                    .map(Paths::get);
+                    .filter(path -> !path.isEmpty());
             URI ruleInfoUri = getRuleInfoUri(configuration.get(DISTRIBUTION_PROPERTY),
                     configuration.get(SCAN_TOOL_VERSION_PROPERTY));
             rules = List.copyOf(loadRules(ruleInfoFile, ruleInfoUri, newHttpClient(configuration),
@@ -129,14 +133,13 @@ public final class RuleGenerator {
         pendingCacheWrite = () -> { };
     }
 
-    synchronized List<RuleMetadata> loadRules(Optional<Path> ruleInfoFile, URI ruleInfoUri, HttpClient httpClient,
+    synchronized List<RuleMetadata> loadRules(Optional<String> ruleInfoFile, URI ruleInfoUri, HttpClient httpClient,
                                               Path cacheDir) throws SonarBallerinaException {
         pendingCacheWrite = () -> { };
-        Path cachePath = cacheDir.resolve(CACHE_FILE);
-        Path etagPath = cacheDir.resolve(ETAG_FILE);
+        Cache cache = new Cache(cacheDir.resolve(CACHE_FILE), cacheDir.resolve(CACHE_INFO_FILE), ruleInfoUri);
         String failedSource;
         if (ruleInfoFile.isPresent()) {
-            failedSource = ruleInfoFile.get().toString();
+            failedSource = ruleInfoFile.get();
             try {
                 List<RuleMetadata> fileRules = RuleInfoParser.parse(readRuleInfoFile(ruleInfoFile.get()));
                 LOGGER.info("Loaded {} Ballerina rules from {}, set by {}", fileRules.size(), ruleInfoFile.get(),
@@ -148,16 +151,16 @@ public final class RuleGenerator {
             }
         } else {
             failedSource = ruleInfoUri.toString();
-            Optional<List<RuleMetadata>> fetchedRules = fetchRules(ruleInfoUri, httpClient, cachePath, etagPath);
+            Optional<List<RuleMetadata>> fetchedRules = fetchRules(httpClient, cache);
             if (fetchedRules.isPresent()) {
                 return fetchedRules.get();
             }
         }
 
-        Optional<List<RuleMetadata>> cachedRules = loadRulesFromCache(cachePath);
+        Optional<List<RuleMetadata>> cachedRules = cache.load();
         if (cachedRules.isPresent()) {
             LOGGER.warn("Loaded {} Ballerina rules from the copy cached at {} by the last successful fetch",
-                    cachedRules.get().size(), cachePath);
+                    cachedRules.get().size(), cache.ruleInfo());
             return cachedRules.get();
         }
 
@@ -167,29 +170,31 @@ public final class RuleGenerator {
         return bundledRules;
     }
 
-    private Optional<List<RuleMetadata>> fetchRules(URI ruleInfoUri, HttpClient httpClient, Path cachePath,
-                                                    Path etagPath) {
+    private Optional<List<RuleMetadata>> fetchRules(HttpClient httpClient, Cache cache) {
         boolean interrupted = false;
         try {
-            Optional<String> cachedEtag = Files.exists(cachePath) ? readEtag(etagPath) : Optional.empty();
-            HttpResponse<String> response = send(httpClient, ruleInfoUri, cachedEtag);
+            Optional<String> cachedEtag = cache.etag();
+            Response response = send(httpClient, cache.uri(), cachedEtag);
             if (response.statusCode() == 304 && cachedEtag.isPresent()) {
-                Optional<List<RuleMetadata>> cachedRules = loadRulesFromCache(cachePath);
-                cachedRules.ifPresent(cached -> LOGGER.info("Loaded {} Ballerina rules from the copy cached at {}, "
-                        + "which is unchanged at {}", cached.size(), cachePath, ruleInfoUri));
-                return cachedRules;
+                Optional<List<RuleMetadata>> cachedRules = cache.load();
+                if (cachedRules.isPresent()) {
+                    LOGGER.info("Loaded {} Ballerina rules from the copy cached at {}, which is unchanged at {}",
+                            cachedRules.get().size(), cache.ruleInfo(), cache.uri());
+                    return cachedRules;
+                }
+                response = send(httpClient, cache.uri(), Optional.empty());
             }
             if (response.statusCode() != 200) {
                 throw new SonarBallerinaException("Unexpected status code " + response.statusCode());
             }
             String ruleInfo = response.body();
             List<RuleMetadata> fetchedRules = RuleInfoParser.parse(ruleInfo);
-            Optional<String> etag = response.headers().firstValue("ETag");
-            pendingCacheWrite = () -> saveIntoCache(ruleInfo, etag, cachePath, etagPath);
-            LOGGER.info("Loaded {} Ballerina rules from {}", fetchedRules.size(), ruleInfoUri);
+            Optional<String> etag = response.etag();
+            pendingCacheWrite = () -> cache.save(ruleInfo, etag);
+            LOGGER.info("Loaded {} Ballerina rules from {}", fetchedRules.size(), cache.uri());
             return Optional.of(fetchedRules);
         } catch (SonarBallerinaException e) {
-            LOGGER.warn("Failed to load the Ballerina rules from {}: {}", ruleInfoUri, describe(e));
+            LOGGER.warn("Failed to load the Ballerina rules from {}: {}", cache.uri(), describe(e));
             // A set interrupt flag fails later reads at once, so clear it until the rules are loaded
             interrupted = Thread.interrupted();
             return Optional.empty();
@@ -200,7 +205,7 @@ public final class RuleGenerator {
         }
     }
 
-    private static HttpResponse<String> send(HttpClient httpClient, URI ruleInfoUri, Optional<String> etag)
+    private static Response send(HttpClient httpClient, URI ruleInfoUri, Optional<String> etag)
             throws SonarBallerinaException {
         HttpRequest.Builder request = HttpRequest.newBuilder()
                 .GET()
@@ -209,12 +214,20 @@ public final class RuleGenerator {
                 .header("Accept", "application/json");
         etag.ifPresent(value -> request.header("If-None-Match", value));
         try {
-            HttpResponse<String> response = httpClient.send(request.build(),
-                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.body() != null && response.body().length() > MAX_RULE_INFO_BYTES) {
-                throw new SonarBallerinaException("rule-info.json is larger than " + MAX_RULE_INFO_BYTES + " bytes");
+            HttpResponse<InputStream> response = httpClient.send(request.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream body = response.body()) {
+                if (response.statusCode() != 200) {
+                    return new Response(response.statusCode(), "", Optional.empty());
+                }
+                byte[] bytes = body.readNBytes(MAX_RULE_INFO_BYTES + 1);
+                if (bytes.length > MAX_RULE_INFO_BYTES) {
+                    throw new SonarBallerinaException("rule-info.json is larger than " + MAX_RULE_INFO_BYTES
+                            + " bytes");
+                }
+                return new Response(200, new String(bytes, StandardCharsets.UTF_8),
+                        response.headers().firstValue("ETag"));
             }
-            return response;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SonarBallerinaException("Interrupted while fetching rule-info.json", e);
@@ -223,57 +236,15 @@ public final class RuleGenerator {
         }
     }
 
-    private static String readRuleInfoFile(Path path) throws SonarBallerinaException {
+    private static String readRuleInfoFile(String file) throws SonarBallerinaException {
         try {
+            Path path = Paths.get(file);
             if (Files.size(path) > MAX_RULE_INFO_BYTES) {
                 throw new SonarBallerinaException("The file is larger than " + MAX_RULE_INFO_BYTES + " bytes");
             }
             return Files.readString(path, StandardCharsets.UTF_8);
-        } catch (IOException e) {
+        } catch (IOException | InvalidPathException e) {
             throw new SonarBallerinaException("Failed to read the file", e);
-        }
-    }
-
-    private static Optional<List<RuleMetadata>> loadRulesFromCache(Path cachePath) {
-        if (!Files.exists(cachePath)) {
-            return Optional.empty();
-        }
-        try {
-            return Optional.of(RuleInfoParser.parse(Files.readString(cachePath, StandardCharsets.UTF_8)));
-        } catch (IOException | SonarBallerinaException e) {
-            LOGGER.warn("Failed to load the Ballerina rules cached at {}: {}", cachePath, describe(e));
-            return Optional.empty();
-        }
-    }
-
-    private static Optional<String> readEtag(Path etagPath) {
-        try {
-            return Files.exists(etagPath) ? Optional.of(Files.readString(etagPath, StandardCharsets.UTF_8).strip())
-                    .filter(etag -> !etag.isEmpty()) : Optional.empty();
-        } catch (IOException e) {
-            LOGGER.debug("Failed to read the ETag of the cached rules at {}: {}", etagPath, e.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    private static void saveIntoCache(String ruleInfo, Optional<String> etag, Path cachePath, Path etagPath) {
-        Path cacheDir = cachePath.getParent();
-        try {
-            if (cacheDir != null) {
-                Files.createDirectories(cacheDir);
-            }
-            Files.writeString(cachePath, ruleInfo, StandardCharsets.UTF_8);
-            if (etag.isPresent()) {
-                Files.writeString(etagPath, etag.get(), StandardCharsets.UTF_8);
-            } else {
-                Files.deleteIfExists(etagPath);
-            }
-        } catch (IOException e) {
-            LOGGER.warn("Failed to cache the Ballerina rules at {}: {}", cachePath, e.getMessage());
-            return;
-        }
-        if (cacheDir != null) {
-            LEGACY_CACHE_FILES.forEach(file -> deleteLegacyCache(cacheDir.resolve(file)));
         }
     }
 
@@ -329,8 +300,8 @@ public final class RuleGenerator {
     static HttpClient newHttpClient(Configuration configuration) {
         HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NORMAL)
-                .proxy(getProxyAddress(configuration).map(ProxySelector::of).orElseGet(ProxySelector::getDefault));
+                .followRedirects(HttpClient.Redirect.NORMAL);
+        getProxyAddress(configuration).map(ProxySelector::of).ifPresent(builder::proxy);
         Optional<String> user = configuration.get(PROXY_USER_PROPERTY).filter(u -> !u.isBlank());
         if (user.isPresent()) {
             char[] password = configuration.get(PROXY_PASSWORD_PROPERTY).orElse("").toCharArray();
@@ -381,6 +352,84 @@ public final class RuleGenerator {
     private static String describe(Exception e) {
         Throwable cause = e.getCause();
         return cause == null || cause.getMessage() == null ? e.getMessage() : e.getMessage() + ": " + cause;
+    }
+
+    private record Response(int statusCode, String body, Optional<String> etag) {
+    }
+
+    /**
+     * The copy of rule-info.json cached by the last successful fetch, which is used only for the request URI it was
+     * fetched from, since another request may resolve other rules under the same ETag.
+     *
+     * @param ruleInfo the cached rule-info.json
+     * @param info     the request URI and ETag of the cached file
+     * @param uri      the request URI
+     */
+    private record Cache(Path ruleInfo, Path info, URI uri) {
+
+        private static final String URI_KEY = "uri";
+        private static final String ETAG_KEY = "etag";
+
+        Optional<String> etag() {
+            return readInfo().map(info -> info.getProperty(ETAG_KEY)).filter(etag -> !etag.isBlank());
+        }
+
+        Optional<List<RuleMetadata>> load() {
+            if (!Files.exists(ruleInfo) || readInfo().isEmpty()) {
+                return Optional.empty();
+            }
+            try {
+                return Optional.of(RuleInfoParser.parse(Files.readString(ruleInfo, StandardCharsets.UTF_8)));
+            } catch (IOException | SonarBallerinaException e) {
+                LOGGER.warn("Failed to load the Ballerina rules cached at {}: {}", ruleInfo, describe(e));
+                return Optional.empty();
+            }
+        }
+
+        /**
+         * Returns the cache information if the cached file was fetched from the request URI.
+         */
+        private Optional<Properties> readInfo() {
+            if (!Files.exists(info)) {
+                return Optional.empty();
+            }
+            Properties properties = new Properties();
+            try (Reader reader = Files.newBufferedReader(info, StandardCharsets.UTF_8)) {
+                properties.load(reader);
+            } catch (IOException | IllegalArgumentException e) {
+                LOGGER.debug("Failed to read the cache information at {}: {}", info, e.getMessage());
+                return Optional.empty();
+            }
+            if (!uri.toString().equals(properties.getProperty(URI_KEY))) {
+                LOGGER.debug("Ignoring the rules cached at {}, which were fetched for another request", ruleInfo);
+                return Optional.empty();
+            }
+            return Optional.of(properties);
+        }
+
+        void save(String content, Optional<String> etag) {
+            Path cacheDir = ruleInfo.getParent();
+            Properties properties = new Properties();
+            properties.setProperty(URI_KEY, uri.toString());
+            etag.ifPresent(value -> properties.setProperty(ETAG_KEY, value));
+            try {
+                if (cacheDir != null) {
+                    Files.createDirectories(cacheDir);
+                }
+                // Drop the information first, so that a failed write never pairs it with another file
+                Files.deleteIfExists(info);
+                Files.writeString(ruleInfo, content, StandardCharsets.UTF_8);
+                try (Writer writer = Files.newBufferedWriter(info, StandardCharsets.UTF_8)) {
+                    properties.store(writer, null);
+                }
+            } catch (IOException e) {
+                LOGGER.warn("Failed to cache the Ballerina rules at {}: {}", ruleInfo, e.getMessage());
+                return;
+            }
+            if (cacheDir != null) {
+                LEGACY_CACHE_FILES.forEach(file -> deleteLegacyCache(cacheDir.resolve(file)));
+            }
+        }
     }
 
     /**

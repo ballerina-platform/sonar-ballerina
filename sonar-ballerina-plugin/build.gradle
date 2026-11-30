@@ -102,6 +102,11 @@ tasks.register('updateRuleInfoSnapshot') {
         connection.connectTimeout = 10_000
         connection.readTimeout = 30_000
         def ruleInfo = connection.inputStream.withCloseable { it.getText('UTF-8') }
+        def parsed = new groovy.json.JsonSlurper().parseText(ruleInfo)
+        if (!(parsed instanceof Map) || !(parsed.schemaVersion instanceof String)
+                || !(parsed.schemaVersion ==~ /1\.\d+/) || !(parsed.rules instanceof List) || parsed.rules.isEmpty()) {
+            throw new GradleException("${url} is not a rule-info.json of schema version 1.x, so ${snapshot} is kept")
+        }
         snapshot.setText(ruleInfo, 'UTF-8')
         logger.lifecycle("Updated ${snapshot}. Review the diff before committing.")
     }

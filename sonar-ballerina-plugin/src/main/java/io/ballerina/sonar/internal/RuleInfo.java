@@ -21,14 +21,13 @@ package io.ballerina.sonar.internal;
 import java.util.List;
 
 /**
- * The platform-neutral rule-info.json served by Ballerina Central, schema version 1.
- *
- * @param schemaVersion   the schema version, such as {@code 1.0}
- * @param distribution    the distribution the rules were resolved for, when served by Central
- * @param scanToolVersion the scan tool version the rules were resolved for, when served by Central
- * @param rules           the rules
+ * The rules of the platform-neutral rule-info.json, schema version 1. {@link RuleInfoParser} reads the envelope and
+ * binds each rule separately, so that an invalid rule is skipped on its own.
  */
-record RuleInfo(String schemaVersion, String distribution, String scanToolVersion, List<Rule> rules) {
+final class RuleInfo {
+
+    private RuleInfo() {
+    }
 
     record Rule(String key, Integer id, String kind, String name, String severity, String description,
                 String fullDescription, String helpUri, List<String> tags, Standards standards,

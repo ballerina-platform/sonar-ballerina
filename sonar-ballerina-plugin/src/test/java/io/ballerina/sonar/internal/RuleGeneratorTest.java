@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +54,7 @@ public class RuleGeneratorTest {
 
     private final Map<String, String> receivedQueries = new ConcurrentHashMap<>();
     private final Map<String, String> receivedEtags = new ConcurrentHashMap<>();
+    private volatile int flakyStatus;
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private HttpServer server;
     private Path cacheDir;
@@ -81,6 +83,25 @@ public class RuleGeneratorTest {
                 out.write(bytes);
             }
         });
+        flakyStatus = 200;
+        server.createContext("/flaky", exchange -> {
+            byte[] bytes = flakyStatus == 200 ? CENTRAL_RULE_INFO.getBytes(StandardCharsets.UTF_8) : new byte[0];
+            exchange.sendResponseHeaders(flakyStatus, bytes.length == 0 ? -1 : bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.createContext("/large", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            byte[] chunk = new byte[1024 * 1024];
+            try (OutputStream out = exchange.getResponseBody()) {
+                for (int i = 0; i < 11; i++) {
+                    out.write(chunk);
+                }
+            } catch (IOException ignore) {
+                // The client stops reading once the limit is exceeded
+            }
+        });
         server.start();
         cacheDir = Files.createTempDirectory("sonar-ballerina");
     }
@@ -103,7 +124,7 @@ public class RuleGeneratorTest {
     @Test(description = "The rules are loaded from the local file when it is set, without calling the rule-info API")
     void testRuleInfoFile() throws SonarBallerinaException, IOException {
         Path file = Files.writeString(cacheDir.resolve("downloaded.json"), FILE_RULE_INFO);
-        List<RuleMetadata> rules = RuleGenerator.getInstance().loadRules(Optional.of(file), uri("/central"),
+        List<RuleMetadata> rules = RuleGenerator.getInstance().loadRules(Optional.of(file.toString()), uri("/central"),
                 httpClient, cacheDir);
         Assert.assertEquals(rules.get(0).name(), "File");
         Assert.assertFalse(receivedQueries.containsKey("/central"));
@@ -114,25 +135,50 @@ public class RuleGeneratorTest {
     @Test(description = "An invalid local file falls back to the cache, then the bundled snapshot")
     void testInvalidRuleInfoFile() throws SonarBallerinaException, IOException {
         Path invalid = Files.writeString(cacheDir.resolve("invalid.json"), "[]");
-        for (Path file : List.of(invalid, cacheDir.resolve("missing.json"))) {
+        for (String file : List.of(invalid.toString(), cacheDir.resolve("missing.json").toString(), "in\0valid")) {
             List<RuleMetadata> rules = RuleGenerator.getInstance().loadRules(Optional.of(file), uri("/central"),
                     httpClient, cacheDir);
-            Assert.assertEquals(rules, bundledRules(), file.toString());
+            Assert.assertEquals(rules, bundledRules(), file);
+            Assert.assertFalse(receivedQueries.containsKey("/central"), file);
         }
         load(uri("/central"));
         RuleGenerator.getInstance().cacheFetchedRules();
-        List<RuleMetadata> rules = RuleGenerator.getInstance().loadRules(Optional.of(invalid), uri("/central"),
-                httpClient, cacheDir);
+        List<RuleMetadata> rules = RuleGenerator.getInstance().loadRules(Optional.of(invalid.toString()),
+                uri("/central"), httpClient, cacheDir);
         Assert.assertEquals(rules.get(0).name(), "Central");
     }
 
     @Test(description = "The rules are loaded from the cache of the last successful fetch when the API fails")
     void testCache() throws SonarBallerinaException {
-        load(uri("/central"));
+        load(uri("/flaky"));
+        RuleGenerator.getInstance().cacheFetchedRules();
+        flakyStatus = 503;
+        Assert.assertEquals(load(uri("/flaky")).get(0).name(), "Central");
+    }
+
+    @Test(description = "The cache of another request is not used, since it may hold other rules")
+    void testCacheOfAnotherRequest() throws SonarBallerinaException {
+        load(uri("/etag"));
         RuleGenerator.getInstance().cacheFetchedRules();
         for (String path : List.of("/missing", "/invalid", "/legacy")) {
-            Assert.assertEquals(load(uri(path)).get(0).name(), "Central", path);
+            Assert.assertEquals(load(uri(path)), bundledRules(), path);
         }
+        load(uri("/etag?distribution=2201.13.0"));
+        Assert.assertEquals(receivedEtags.get("/etag"), "");
+    }
+
+    @Test(description = "An unchanged response with an unreadable cache is fetched again in full")
+    void testEtagWithInvalidCache() throws SonarBallerinaException, IOException {
+        load(uri("/etag"));
+        RuleGenerator.getInstance().cacheFetchedRules();
+        Files.writeString(cacheDir.resolve(RuleGenerator.CACHE_FILE), "{");
+        Assert.assertEquals(load(uri("/etag")).get(0).name(), "Central");
+        Assert.assertEquals(receivedEtags.get("/etag"), "");
+    }
+
+    @Test(description = "A response larger than the limit is rejected without reading all of it")
+    void testLargeResponse() throws SonarBallerinaException {
+        Assert.assertEquals(load(uri("/large")), bundledRules());
     }
 
     @Test(description = "The fetched rules are cached only once they are confirmed as registered")
@@ -150,7 +196,7 @@ public class RuleGeneratorTest {
         load(uri("/etag"));
         Assert.assertEquals(receivedEtags.get("/etag"), "");
         RuleGenerator.getInstance().cacheFetchedRules();
-        Assert.assertTrue(Files.exists(cacheDir.resolve(RuleGenerator.ETAG_FILE)));
+        Assert.assertTrue(Files.exists(cacheDir.resolve(RuleGenerator.CACHE_INFO_FILE)));
 
         Assert.assertEquals(load(uri("/etag")).get(0).name(), "Central");
         Assert.assertEquals(receivedEtags.get("/etag"), ETAG);
@@ -207,6 +253,17 @@ public class RuleGeneratorTest {
         Assert.assertEquals(RuleGenerator.getProxyAddress(config(Map.of("http.proxyHost", "p",
                 "https.proxyHost", "s", "https.proxyPort", "nope"))),
                 Optional.of(InetSocketAddress.createUnresolved("s", 443)));
+    }
+
+    @Test(description = "A client is created without a proxy when neither the server nor the JVM sets one")
+    void testNoProxySelector() {
+        ProxySelector defaultSelector = ProxySelector.getDefault();
+        ProxySelector.setDefault(null);
+        try {
+            Assert.assertNotNull(RuleGenerator.newHttpClient(config(Map.of())));
+        } finally {
+            ProxySelector.setDefault(defaultSelector);
+        }
     }
 
     @Test(description = "Requests go through the configured proxy, which receives the credentials")

@@ -18,6 +18,7 @@
 
 package io.ballerina.sonar.internal;
 
+import com.google.gson.JsonParser;
 import io.ballerina.sonar.SonarBallerinaException;
 import org.sonar.api.issue.impact.Severity;
 import org.sonar.api.issue.impact.SoftwareQuality;
@@ -37,8 +38,11 @@ public class RuleInfoParserTest {
 
     @Test(description = "The bundled rule-info.json documents every rule in all three description sections")
     void testBundledRuleInfo() throws SonarBallerinaException {
-        List<RuleMetadata> rules = RuleInfoParser.parse(RuleGenerator.readBundledResource("/rule-info/rule-info.json"));
-        Assert.assertFalse(rules.isEmpty());
+        String bundled = RuleGenerator.readBundledResource("/rule-info/rule-info.json");
+        List<RuleMetadata> rules = RuleInfoParser.parse(bundled);
+        // The parser skips invalid rules, so check that none was skipped
+        Assert.assertEquals(rules.size(),
+                JsonParser.parseString(bundled).getAsJsonObject().getAsJsonArray("rules").size());
         for (RuleMetadata rule : rules) {
             Assert.assertNotNull(rule.description().rootCause(), rule.id());
             Assert.assertFalse(rule.description().rootCause().contains("Visit <a"), rule.id() + " is undocumented");
@@ -57,7 +61,8 @@ public class RuleInfoParserTest {
         Assert.assertEquals(checkpanic.impacts(), Map.of(SoftwareQuality.MAINTAINABILITY, Severity.LOW));
         Assert.assertEquals(checkpanic.cwe(), List.of(248, 636));
         Assert.assertEquals(checkpanic.owaspTop10Y2025(), List.of(OwaspTop10.A10));
-        Assert.assertNull(checkpanic.remediation());
+        Assert.assertEquals(checkpanic.remediation(), new RuleMetadata.Remediation(
+                DebtRemediationFunction.Type.CONSTANT_ISSUE, "5min", null, null));
         Assert.assertEquals(checkpanic.scope(), RuleScope.ALL);
         Assert.assertEquals(checkpanic.status(), RuleStatus.READY);
         Assert.assertEquals(checkpanic.cleanCodeAttribute(), CleanCodeAttribute.COMPLETE);
@@ -192,7 +197,8 @@ public class RuleInfoParserTest {
         List<RuleMetadata> rules = RuleInfoParser.parse(ruleInfo("""
                 {"name": "No key"}, {"key": "ballerina:1"}, null,
                 {"name": "First", "key": "ballerina:2"}, {"name": "Second", "key": "ballerina:2"},
-                {"name": "Third", "key": " ballerina:2 "}
+                {"name": "Third", "key": " ballerina:2 "}, {"key": "ballerina:3", "id": "x", "name": "Bad id"},
+                {"key": "ballerina:4", "name": "Bad tags", "tags": "a"}
                 """));
         Assert.assertEquals(rules.size(), 1);
         Assert.assertEquals(rules.get(0).name(), "First");
@@ -204,7 +210,10 @@ public class RuleInfoParserTest {
         for (String json : List.of("[" + rule + "]", "{", "", "{\"schemaVersion\": \"1.0\"}",
                 "{\"schemaVersion\": \"1.0\", \"rules\": []}", "{\"schemaVersion\": \"1.0\", \"rules\": [{}]}",
                 "{\"rules\": [" + rule + "]}", "{\"schemaVersion\": \"2.0\", \"rules\": [" + rule + "]}",
-                "{\"schemaVersion\": \"10\", \"rules\": [" + rule + "]}")) {
+                "{\"schemaVersion\": \"10\", \"rules\": [" + rule + "]}",
+                "{\"schemaVersion\": \"1.\", \"rules\": [" + rule + "]}",
+                "{\"schemaVersion\": 1.0, \"rules\": [" + rule + "]}",
+                "{\"schemaVersion\": \"1.0\", \"rules\": {}}")) {
             Assert.assertThrows(SonarBallerinaException.class, () -> RuleInfoParser.parse(json));
         }
     }

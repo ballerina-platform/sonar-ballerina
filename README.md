@@ -201,11 +201,14 @@ The plugin loads its rules, including the "Why is this an issue?", "How can I fi
 When the SonarQube server starts, the plugin uses the first of these sources that is available:
 
 1. The local file set by the `sonar.ballerina.ruleInfoFile` property in `conf/sonar.properties`, if set. The plugin then does not call Ballerina Central. Use it on a server without internet access: download `rule-info.json` on a machine that has access, copy it to the server, and set the property to its path.
-2. The Ballerina Central rule-info API, which serves every Ballerina rule from a single host, so that a corporate network needs to allow only that host.
-3. The copy cached at `~/.sonar-ballerina/rule-info-v1.json` by the last successful fetch.
+2. The Ballerina Central rule-info API, which serves every Ballerina rule from a single host, so that a corporate network needs to allow only that host. If the copy cached by the last fetch is unchanged, Central responds with HTTP 304 and the plugin uses the cached copy.
+3. The copy cached at `~/.sonar-ballerina/rule-info-v1.json` by the last successful fetch, if it was fetched for the same distribution and scan tool versions.
 4. The snapshot bundled from `sonar-ballerina-plugin/src/main/rule-info/rule-info.json`, with a warning that the rules may be outdated.
 
-A source that cannot be read or reached within the timeout, does not respond with HTTP 200, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
+A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
+
+> [!NOTE]
+> The Ballerina Central rule-info API is not available yet, so this version of the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files in the SonarQube format of earlier plugin versions are rejected.
 
 ### Rule versions
 

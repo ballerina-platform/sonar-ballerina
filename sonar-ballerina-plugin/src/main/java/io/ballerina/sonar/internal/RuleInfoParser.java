@@ -19,7 +19,10 @@
 package io.ballerina.sonar.internal;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import io.ballerina.sonar.SonarBallerinaException;
 import io.ballerina.sonar.internal.RuleInfo.Impact;
 import io.ballerina.sonar.internal.RuleInfo.Lifecycle;
@@ -51,6 +54,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Parses the platform-neutral rule-info.json into the rules of the Ballerina rule repository, deriving the SonarQube
@@ -61,6 +66,7 @@ public final class RuleInfoParser {
     static final String SUPPORTED_SCHEMA_MAJOR_VERSION = "1";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RuleInfoParser.class);
+    private static final Pattern SCHEMA_VERSION = Pattern.compile("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)");
     private static final Gson GSON = new Gson();
     private static final int OWASP_TOP_10_YEAR = 2025;
     private static final int OWASP_TOP_10_SIZE = 10;
@@ -79,24 +85,35 @@ public final class RuleInfoParser {
      *                                 no valid rule
      */
     public static List<RuleMetadata> parse(String json) throws SonarBallerinaException {
-        RuleInfo ruleInfo;
+        JsonElement root;
         try {
-            ruleInfo = GSON.fromJson(json, RuleInfo.class);
-        } catch (JsonParseException | IllegalStateException e) {
+            root = JsonParser.parseString(json);
+        } catch (JsonParseException e) {
             throw new SonarBallerinaException("Failed to parse rule-info.json", e);
         }
-        if (ruleInfo == null) {
-            throw new SonarBallerinaException("rule-info.json is empty");
+        if (!root.isJsonObject()) {
+            throw new SonarBallerinaException("rule-info.json is not an object with a schemaVersion and rules");
         }
-        checkSchemaVersion(ruleInfo.schemaVersion());
-        if (ruleInfo.rules() == null) {
+        JsonObject ruleInfo = root.getAsJsonObject();
+        checkSchemaVersion(ruleInfo.get("schemaVersion"));
+        JsonElement ruleElements = ruleInfo.get("rules");
+        if (ruleElements == null || !ruleElements.isJsonArray()) {
             throw new SonarBallerinaException("rule-info.json has no rules");
         }
         List<RuleMetadata> rules = new ArrayList<>();
         Set<String> ruleKeys = new HashSet<>();
-        for (Rule rule : ruleInfo.rules()) {
+        int index = 0;
+        for (JsonElement ruleElement : ruleElements.getAsJsonArray()) {
+            index++;
+            Rule rule;
+            try {
+                rule = GSON.fromJson(ruleElement, Rule.class);
+            } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
+                LOGGER.warn("Skipping rule {} in rule-info.json, which is invalid: {}", index, e.getMessage());
+                continue;
+            }
             if (rule == null || isBlank(rule.key()) || isBlank(rule.name())) {
-                LOGGER.warn("Skipping a rule in rule-info.json without a key or a name");
+                LOGGER.warn("Skipping rule {} in rule-info.json, which has no key or name", index);
                 continue;
             }
             String key = rule.key().strip();
@@ -112,13 +129,18 @@ public final class RuleInfoParser {
         return rules;
     }
 
-    private static void checkSchemaVersion(String schemaVersion) throws SonarBallerinaException {
-        if (isBlank(schemaVersion)) {
-            throw new SonarBallerinaException("rule-info.json has no schemaVersion");
+    private static void checkSchemaVersion(JsonElement schemaVersion) throws SonarBallerinaException {
+        if (schemaVersion == null || !schemaVersion.isJsonPrimitive()
+                || !schemaVersion.getAsJsonPrimitive().isString()) {
+            throw new SonarBallerinaException("rule-info.json has no schemaVersion string");
         }
-        String major = schemaVersion.strip().split("\\.", -1)[0];
-        if (!SUPPORTED_SCHEMA_MAJOR_VERSION.equals(major)) {
-            throw new SonarBallerinaException("Unsupported rule-info.json schema version " + schemaVersion
+        String version = schemaVersion.getAsString();
+        Matcher matcher = SCHEMA_VERSION.matcher(version);
+        if (!matcher.matches()) {
+            throw new SonarBallerinaException("Invalid rule-info.json schema version '" + version + "'");
+        }
+        if (!SUPPORTED_SCHEMA_MAJOR_VERSION.equals(matcher.group(1))) {
+            throw new SonarBallerinaException("Unsupported rule-info.json schema version " + version
                     + ". This plugin supports version " + SUPPORTED_SCHEMA_MAJOR_VERSION + ".x");
         }
     }
