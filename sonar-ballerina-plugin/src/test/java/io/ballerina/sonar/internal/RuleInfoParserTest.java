@@ -197,7 +197,8 @@ public class RuleInfoParserTest {
         List<RuleMetadata> rules = RuleInfoParser.parse(ruleInfo("""
                 {"name": "No key"}, {"key": "ballerina:1"}, null,
                 {"name": "First", "key": "ballerina:2"}, {"name": "Second", "key": "ballerina:2"},
-                {"name": "Third", "key": " ballerina:2 "}, {"key": "ballerina:3", "id": "x", "name": "Bad id"},
+                {"name": "Third", "key": " ballerina:2 "},
+                {"key": "ballerina:3", "name": "Bad lifecycle", "lifecycle": []},
                 {"key": "ballerina:4", "name": "Bad tags", "tags": "a"}
                 """));
         Assert.assertEquals(rules.size(), 1);
@@ -216,6 +217,16 @@ public class RuleInfoParserTest {
                 "{\"schemaVersion\": \"1.0\", \"rules\": {}}")) {
             Assert.assertThrows(SonarBallerinaException.class, () -> RuleInfoParser.parse(json));
         }
+    }
+
+    @Test(description = "A CWE or OWASP category out of the int range is ignored rather than narrowed")
+    void testOutOfRangeNumbers() throws SonarBallerinaException {
+        RuleMetadata rule = RuleInfoParser.parse(ruleInfo("""
+                {"key": "ballerina:1", "name": "N", "standards": {"cwe": [4294967318, 22, 1.5, -1],
+                 "owasp": [{"year": 2025, "categories": [4294967297, 3]}]}}
+                """)).get(0);
+        Assert.assertEquals(rule.cwe(), List.of(22));
+        Assert.assertEquals(rule.owaspTop10Y2025(), List.of(OwaspTop10.A3));
     }
 
     @Test(description = "Later minor versions of the schema are accepted")

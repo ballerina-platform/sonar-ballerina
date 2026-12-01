@@ -18,6 +18,8 @@
 
 package io.ballerina.sonar.internal;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import io.ballerina.sonar.SonarBallerinaException;
 import org.sonar.api.config.Configuration;
@@ -36,12 +38,15 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static io.ballerina.sonar.internal.RuleInfoParserTest.ruleInfo;
@@ -55,6 +60,7 @@ public class RuleGeneratorTest {
     private final Map<String, String> receivedQueries = new ConcurrentHashMap<>();
     private final Map<String, String> receivedEtags = new ConcurrentHashMap<>();
     private volatile int flakyStatus;
+    private final AtomicInteger etagRequests = new AtomicInteger();
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private HttpServer server;
     private Path cacheDir;
@@ -63,6 +69,7 @@ public class RuleGeneratorTest {
     void setUp() throws IOException {
         receivedQueries.clear();
         receivedEtags.clear();
+        etagRequests.set(0);
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         serve("/central", 200, CENTRAL_RULE_INFO);
         serve("/missing", 404, "Not Found");
@@ -71,6 +78,7 @@ public class RuleGeneratorTest {
         server.createContext("/etag", exchange -> {
             String ifNoneMatch = exchange.getRequestHeaders().getFirst("If-None-Match");
             receivedEtags.put("/etag", Objects.toString(ifNoneMatch, ""));
+            etagRequests.incrementAndGet();
             if (ETAG.equals(ifNoneMatch)) {
                 exchange.sendResponseHeaders(304, -1);
                 exchange.close();
@@ -102,6 +110,17 @@ public class RuleGeneratorTest {
                 // The client stops reading once the limit is exceeded
             }
         });
+        server.createContext("/stall", exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write("{\"schemaVersion\": ".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                Thread.sleep(3000);
+            } catch (IOException | InterruptedException ignore) {
+                // The client gives up before the body completes
+            }
+        });
+        server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         cacheDir = Files.createTempDirectory("sonar-ballerina");
     }
@@ -171,9 +190,27 @@ public class RuleGeneratorTest {
     void testEtagWithInvalidCache() throws SonarBallerinaException, IOException {
         load(uri("/etag"));
         RuleGenerator.getInstance().cacheFetchedRules();
-        Files.writeString(cacheDir.resolve(RuleGenerator.CACHE_FILE), "{");
+        Path cacheFile = cacheDir.resolve(RuleGenerator.CACHE_FILE);
+        JsonObject cache = JsonParser.parseString(Files.readString(cacheFile)).getAsJsonObject();
+        cache.add("ruleInfo", JsonParser.parseString("{\"schemaVersion\": \"1.0\", \"rules\": []}"));
+        Files.writeString(cacheFile, cache.toString());
         Assert.assertEquals(load(uri("/etag")).get(0).name(), "Central");
-        Assert.assertEquals(receivedEtags.get("/etag"), "");
+        Assert.assertEquals(receivedEtags.get("/etag"), "", "the second request is sent without the ETag");
+        Assert.assertEquals(etagRequests.get(), 3);
+    }
+
+    @Test(description = "A response whose body stalls is abandoned at the deadline")
+    void testStalledResponse() throws SonarBallerinaException {
+        RuleGenerator generator = RuleGenerator.getInstance();
+        Duration fetchTimeout = generator.fetchTimeout;
+        generator.fetchTimeout = Duration.ofMillis(500);
+        try {
+            long start = System.nanoTime();
+            Assert.assertEquals(load(uri("/stall")), bundledRules());
+            Assert.assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 2500);
+        } finally {
+            generator.fetchTimeout = fetchTimeout;
+        }
     }
 
     @Test(description = "A response larger than the limit is rejected without reading all of it")
@@ -192,11 +229,15 @@ public class RuleGeneratorTest {
     }
 
     @Test(description = "The ETag of the cached rules is sent, and an unchanged response uses the cache")
-    void testEtag() throws SonarBallerinaException {
+    void testEtag() throws SonarBallerinaException, IOException {
         load(uri("/etag"));
         Assert.assertEquals(receivedEtags.get("/etag"), "");
         RuleGenerator.getInstance().cacheFetchedRules();
-        Assert.assertTrue(Files.exists(cacheDir.resolve(RuleGenerator.CACHE_INFO_FILE)));
+        JsonObject cache = JsonParser.parseString(Files.readString(cacheDir.resolve(RuleGenerator.CACHE_FILE)))
+                .getAsJsonObject();
+        Assert.assertEquals(cache.get("etag").getAsString(), ETAG);
+        Assert.assertEquals(cache.get("uri").getAsString(), uri("/etag").toString());
+        Assert.assertEquals(cache.getAsJsonObject("ruleInfo"), JsonParser.parseString(CENTRAL_RULE_INFO));
 
         Assert.assertEquals(load(uri("/etag")).get(0).name(), "Central");
         Assert.assertEquals(receivedEtags.get("/etag"), ETAG);

@@ -18,16 +18,19 @@
 
 package io.ballerina.sonar.internal;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import io.ballerina.sonar.SonarBallerinaException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sonar.api.config.Configuration;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
 import java.io.StringReader;
-import java.io.Writer;
 import java.net.Authenticator;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
@@ -37,17 +40,26 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -75,9 +87,8 @@ public final class RuleGenerator {
     static final String PROXY_USER_PROPERTY = "http.proxyUser";
     static final String PROXY_PASSWORD_PROPERTY = "http.proxyPassword";
 
+    // The last fetched rule-info.json, with the request URI and ETag it was fetched with
     static final String CACHE_FILE = "rule-info-v1.json";
-    // The request URI and ETag of the cached rule-info.json
-    static final String CACHE_INFO_FILE = "rule-info-v1.properties";
     // The cache files written by earlier plugin versions, in formats this version does not read
     static final List<String> LEGACY_CACHE_FILES = List.of("rule-cache.json", "rule-info.json");
 
@@ -88,6 +99,8 @@ public final class RuleGenerator {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(30);
     private static final int MAX_RULE_INFO_BYTES = 10 * 1024 * 1024;
+    // The cache wraps a rule-info.json of up to MAX_RULE_INFO_BYTES with its URI and ETag
+    private static final int MAX_CACHE_BYTES = MAX_RULE_INFO_BYTES + 64 * 1024;
     private static final int DEFAULT_HTTPS_PROXY_PORT = 443;
     private static final int DEFAULT_HTTP_PROXY_PORT = 80;
     private static final Path DEFAULT_CACHE_DIR = Paths.get(System.getProperty("user.home"), ".sonar-ballerina");
@@ -95,6 +108,8 @@ public final class RuleGenerator {
 
     private List<RuleMetadata> rules;
     private Runnable pendingCacheWrite = () -> { };
+    // The deadline of a whole request, including its body; changed only by tests
+    Duration fetchTimeout = FETCH_TIMEOUT;
 
     private RuleGenerator() {
     }
@@ -136,7 +151,7 @@ public final class RuleGenerator {
     synchronized List<RuleMetadata> loadRules(Optional<String> ruleInfoFile, URI ruleInfoUri, HttpClient httpClient,
                                               Path cacheDir) throws SonarBallerinaException {
         pendingCacheWrite = () -> { };
-        Cache cache = new Cache(cacheDir.resolve(CACHE_FILE), cacheDir.resolve(CACHE_INFO_FILE), ruleInfoUri);
+        Cache cache = new Cache(cacheDir.resolve(CACHE_FILE), ruleInfoUri);
         String failedSource;
         if (ruleInfoFile.isPresent()) {
             failedSource = ruleInfoFile.get();
@@ -160,7 +175,7 @@ public final class RuleGenerator {
         Optional<List<RuleMetadata>> cachedRules = cache.load();
         if (cachedRules.isPresent()) {
             LOGGER.warn("Loaded {} Ballerina rules from the copy cached at {} by the last successful fetch",
-                    cachedRules.get().size(), cache.ruleInfo());
+                    cachedRules.get().size(), cache.file());
             return cachedRules.get();
         }
 
@@ -179,7 +194,7 @@ public final class RuleGenerator {
                 Optional<List<RuleMetadata>> cachedRules = cache.load();
                 if (cachedRules.isPresent()) {
                     LOGGER.info("Loaded {} Ballerina rules from the copy cached at {}, which is unchanged at {}",
-                            cachedRules.get().size(), cache.ruleInfo(), cache.uri());
+                            cachedRules.get().size(), cache.file(), cache.uri());
                     return cachedRules;
                 }
                 response = send(httpClient, cache.uri(), Optional.empty());
@@ -205,46 +220,53 @@ public final class RuleGenerator {
         }
     }
 
-    private static Response send(HttpClient httpClient, URI ruleInfoUri, Optional<String> etag)
+    private Response send(HttpClient httpClient, URI ruleInfoUri, Optional<String> etag)
             throws SonarBallerinaException {
         HttpRequest.Builder request = HttpRequest.newBuilder()
                 .GET()
                 .uri(ruleInfoUri)
-                .timeout(FETCH_TIMEOUT)
+                .timeout(fetchTimeout)
                 .header("Accept", "application/json");
         etag.ifPresent(value -> request.header("If-None-Match", value));
+        // The request timeout ends at the response headers, so the body is read under a deadline of its own
+        CompletableFuture<HttpResponse<byte[]>> response = httpClient.sendAsync(request.build(),
+                info -> info.statusCode() == 200 ? new LimitedBodySubscriber(MAX_RULE_INFO_BYTES)
+                        : HttpResponse.BodySubscribers.replacing(new byte[0]));
         try {
-            HttpResponse<InputStream> response = httpClient.send(request.build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
-                if (response.statusCode() != 200) {
-                    return new Response(response.statusCode(), "", Optional.empty());
-                }
-                byte[] bytes = body.readNBytes(MAX_RULE_INFO_BYTES + 1);
-                if (bytes.length > MAX_RULE_INFO_BYTES) {
-                    throw new SonarBallerinaException("rule-info.json is larger than " + MAX_RULE_INFO_BYTES
-                            + " bytes");
-                }
-                return new Response(200, new String(bytes, StandardCharsets.UTF_8),
-                        response.headers().firstValue("ETag"));
+            HttpResponse<byte[]> result = response.get(fetchTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            if (result.statusCode() != 200) {
+                return new Response(result.statusCode(), "", Optional.empty());
             }
+            return new Response(200, new String(result.body(), StandardCharsets.UTF_8),
+                    result.headers().firstValue("ETag"));
         } catch (InterruptedException e) {
+            response.cancel(true);
             Thread.currentThread().interrupt();
             throw new SonarBallerinaException("Interrupted while fetching rule-info.json", e);
-        } catch (IOException e) {
-            throw new SonarBallerinaException("Failed to fetch rule-info.json", e);
+        } catch (TimeoutException e) {
+            response.cancel(true);
+            throw new SonarBallerinaException("Timed out after " + fetchTimeout.toSeconds()
+                    + " seconds while fetching rule-info.json", e);
+        } catch (ExecutionException e) {
+            throw new SonarBallerinaException("Failed to fetch rule-info.json", e.getCause());
         }
     }
 
     private static String readRuleInfoFile(String file) throws SonarBallerinaException {
         try {
-            Path path = Paths.get(file);
-            if (Files.size(path) > MAX_RULE_INFO_BYTES) {
-                throw new SonarBallerinaException("The file is larger than " + MAX_RULE_INFO_BYTES + " bytes");
-            }
-            return Files.readString(path, StandardCharsets.UTF_8);
+            return readBounded(Paths.get(file), MAX_RULE_INFO_BYTES);
         } catch (IOException | InvalidPathException e) {
             throw new SonarBallerinaException("Failed to read the file", e);
+        }
+    }
+
+    private static String readBounded(Path path, int maxBytes) throws IOException, SonarBallerinaException {
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] bytes = in.readNBytes(maxBytes + 1);
+            if (bytes.length > maxBytes) {
+                throw new SonarBallerinaException("The file is larger than " + maxBytes + " bytes");
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
         }
     }
 
@@ -359,76 +381,154 @@ public final class RuleGenerator {
 
     /**
      * The copy of rule-info.json cached by the last successful fetch, which is used only for the request URI it was
-     * fetched from, since another request may resolve other rules under the same ETag.
+     * fetched from, since another request may resolve other rules under the same ETag. The file holds the URI, the
+     * ETag and the rules together, and is replaced in one move, so that a failed write keeps the previous copy.
      *
-     * @param ruleInfo the cached rule-info.json
-     * @param info     the request URI and ETag of the cached file
-     * @param uri      the request URI
+     * @param file the cache file
+     * @param uri  the request URI
      */
-    private record Cache(Path ruleInfo, Path info, URI uri) {
+    private record Cache(Path file, URI uri) {
 
         private static final String URI_KEY = "uri";
         private static final String ETAG_KEY = "etag";
+        private static final String RULE_INFO_KEY = "ruleInfo";
 
         Optional<String> etag() {
-            return readInfo().map(info -> info.getProperty(ETAG_KEY)).filter(etag -> !etag.isBlank());
+            return read().map(cache -> cache.get(ETAG_KEY))
+                    .filter(JsonElement::isJsonPrimitive)
+                    .map(JsonElement::getAsString)
+                    .filter(etag -> !etag.isBlank());
         }
 
         Optional<List<RuleMetadata>> load() {
-            if (!Files.exists(ruleInfo) || readInfo().isEmpty()) {
+            Optional<JsonObject> cache = read();
+            if (cache.isEmpty()) {
                 return Optional.empty();
             }
             try {
-                return Optional.of(RuleInfoParser.parse(Files.readString(ruleInfo, StandardCharsets.UTF_8)));
-            } catch (IOException | SonarBallerinaException e) {
-                LOGGER.warn("Failed to load the Ballerina rules cached at {}: {}", ruleInfo, describe(e));
+                return Optional.of(RuleInfoParser.parse(cache.get().get(RULE_INFO_KEY)));
+            } catch (SonarBallerinaException e) {
+                LOGGER.warn("Failed to load the Ballerina rules cached at {}: {}", file, describe(e));
                 return Optional.empty();
             }
         }
 
         /**
-         * Returns the cache information if the cached file was fetched from the request URI.
+         * Returns the cache if it was fetched from the request URI.
          */
-        private Optional<Properties> readInfo() {
-            if (!Files.exists(info)) {
+        private Optional<JsonObject> read() {
+            if (!Files.exists(file)) {
                 return Optional.empty();
             }
-            Properties properties = new Properties();
-            try (Reader reader = Files.newBufferedReader(info, StandardCharsets.UTF_8)) {
-                properties.load(reader);
-            } catch (IOException | IllegalArgumentException e) {
-                LOGGER.debug("Failed to read the cache information at {}: {}", info, e.getMessage());
+            JsonElement cache;
+            try {
+                cache = JsonParser.parseString(readBounded(file, MAX_CACHE_BYTES));
+            } catch (IOException | SonarBallerinaException | JsonParseException e) {
+                LOGGER.warn("Failed to read the Ballerina rules cached at {}: {}", file, e.getMessage());
                 return Optional.empty();
             }
-            if (!uri.toString().equals(properties.getProperty(URI_KEY))) {
-                LOGGER.debug("Ignoring the rules cached at {}, which were fetched for another request", ruleInfo);
+            JsonElement cachedUri = cache.isJsonObject() ? cache.getAsJsonObject().get(URI_KEY) : null;
+            if (cachedUri == null || !cachedUri.isJsonPrimitive() || !uri.toString().equals(cachedUri.getAsString())) {
+                LOGGER.debug("Ignoring the rules cached at {}, which were fetched for another request", file);
                 return Optional.empty();
             }
-            return Optional.of(properties);
+            return Optional.of(cache.getAsJsonObject());
         }
 
         void save(String content, Optional<String> etag) {
-            Path cacheDir = ruleInfo.getParent();
-            Properties properties = new Properties();
-            properties.setProperty(URI_KEY, uri.toString());
-            etag.ifPresent(value -> properties.setProperty(ETAG_KEY, value));
-            try {
-                if (cacheDir != null) {
-                    Files.createDirectories(cacheDir);
-                }
-                // Drop the information first, so that a failed write never pairs it with another file
-                Files.deleteIfExists(info);
-                Files.writeString(ruleInfo, content, StandardCharsets.UTF_8);
-                try (Writer writer = Files.newBufferedWriter(info, StandardCharsets.UTF_8)) {
-                    properties.store(writer, null);
-                }
-            } catch (IOException e) {
-                LOGGER.warn("Failed to cache the Ballerina rules at {}: {}", ruleInfo, e.getMessage());
+            Path cacheDir = file.toAbsolutePath().getParent();
+            if (cacheDir == null) {
+                LOGGER.warn("Failed to cache the Ballerina rules at {}, which has no parent directory", file);
                 return;
             }
-            if (cacheDir != null) {
-                LEGACY_CACHE_FILES.forEach(file -> deleteLegacyCache(cacheDir.resolve(file)));
+            JsonObject cache = new JsonObject();
+            cache.addProperty(URI_KEY, uri.toString());
+            etag.ifPresent(value -> cache.addProperty(ETAG_KEY, value));
+            cache.add(RULE_INFO_KEY, JsonParser.parseString(content));
+            Path staged = null;
+            try {
+                Files.createDirectories(cacheDir);
+                staged = Files.createTempFile(cacheDir, CACHE_FILE, ".tmp");
+                Files.writeString(staged, cache.toString(), StandardCharsets.UTF_8);
+                try {
+                    Files.move(staged, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(staged, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException e) {
+                LOGGER.warn("Failed to cache the Ballerina rules at {}: {}", file, e.getMessage());
+                return;
+            } finally {
+                deleteQuietly(staged);
             }
+            LEGACY_CACHE_FILES.forEach(legacyFile -> deleteLegacyCache(cacheDir.resolve(legacyFile)));
+        }
+
+        private static void deleteQuietly(Path path) {
+            if (path == null) {
+                return;
+            }
+            try {
+                Files.deleteIfExists(path);
+            } catch (IOException e) {
+                LOGGER.debug("Failed to delete {}: {}", path, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Collects a response body of up to a limit, and fails once the body exceeds it, without reading the rest.
+     */
+    private static final class LimitedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+
+        private final int maxBytes;
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private Flow.Subscription subscription;
+
+        private LimitedBodySubscriber(int maxBytes) {
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            if (body.isDone()) {
+                return;
+            }
+            for (ByteBuffer item : items) {
+                if (buffer.size() + item.remaining() > maxBytes) {
+                    if (subscription != null) {
+                        subscription.cancel();
+                    }
+                    body.completeExceptionally(new IOException("rule-info.json is larger than " + maxBytes
+                            + " bytes"));
+                    return;
+                }
+                byte[] bytes = new byte[item.remaining()];
+                item.get(bytes);
+                buffer.write(bytes, 0, bytes.length);
+            }
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            body.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            body.complete(buffer.toByteArray());
         }
     }
 

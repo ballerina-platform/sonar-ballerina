@@ -19,10 +19,15 @@
 package io.ballerina.sonar.internal;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.TypeAdapter;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 import io.ballerina.sonar.SonarBallerinaException;
 import io.ballerina.sonar.internal.RuleInfo.Impact;
 import io.ballerina.sonar.internal.RuleInfo.Lifecycle;
@@ -45,6 +50,8 @@ import org.sonar.api.server.rule.RuleTagFormat;
 import org.sonar.api.server.rule.RulesDefinition.OwaspTop10;
 import org.sonar.api.utils.Duration;
 
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
@@ -67,7 +74,27 @@ public final class RuleInfoParser {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RuleInfoParser.class);
     private static final Pattern SCHEMA_VERSION = Pattern.compile("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)");
-    private static final Gson GSON = new Gson();
+    // Gson narrows an out-of-range number to an int, so a CWE or OWASP category such as 4294967297 would become 1
+    private static final TypeAdapter<Integer> EXACT_INTEGER = new TypeAdapter<>() {
+        @Override
+        public void write(JsonWriter out, Integer value) throws IOException {
+            out.value(value);
+        }
+
+        @Override
+        public Integer read(JsonReader in) throws IOException {
+            if (in.peek() == JsonToken.NULL) {
+                in.nextNull();
+                return null;
+            }
+            try {
+                return new BigDecimal(in.nextString()).intValueExact();
+            } catch (NumberFormatException | ArithmeticException e) {
+                return null;
+            }
+        }
+    };
+    private static final Gson GSON = new GsonBuilder().registerTypeAdapter(Integer.class, EXACT_INTEGER).create();
     private static final int OWASP_TOP_10_YEAR = 2025;
     private static final int OWASP_TOP_10_SIZE = 10;
     private static final int HOURS_IN_DAY = 24;
@@ -85,13 +112,23 @@ public final class RuleInfoParser {
      *                                 no valid rule
      */
     public static List<RuleMetadata> parse(String json) throws SonarBallerinaException {
-        JsonElement root;
         try {
-            root = JsonParser.parseString(json);
+            return parse(JsonParser.parseString(json));
         } catch (JsonParseException e) {
             throw new SonarBallerinaException("Failed to parse rule-info.json", e);
         }
-        if (!root.isJsonObject()) {
+    }
+
+    /**
+     * Parses rule-info.json that is already read as JSON, as {@link #parse(String)} does.
+     *
+     * @param root the content of rule-info.json
+     * @return the rules, in the order of the file
+     * @throws SonarBallerinaException if the content is not a rule-info.json of a supported schema version, or has
+     *                                 no valid rule
+     */
+    static List<RuleMetadata> parse(JsonElement root) throws SonarBallerinaException {
+        if (root == null || !root.isJsonObject()) {
             throw new SonarBallerinaException("rule-info.json is not an object with a schemaVersion and rules");
         }
         JsonObject ruleInfo = root.getAsJsonObject();
@@ -166,7 +203,7 @@ public final class RuleInfoParser {
 
         Standards standards = rule.standards();
         List<Integer> cwe = standards == null || standards.cwe() == null ? List.of()
-                : standards.cwe().stream().filter(Objects::nonNull).distinct().toList();
+                : standards.cwe().stream().filter(Objects::nonNull).filter(id -> id > 0).distinct().toList();
         List<OwaspTop10> owasp = standards == null ? List.of() : parseOwaspCategories(standards.owasp(), key);
         Lifecycle lifecycle = rule.lifecycle();
         String helpUri = rule.helpUri();
