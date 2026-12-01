@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
  *
  * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -19,12 +19,24 @@
 package io.ballerina.sonar.internal;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import com.google.gson.reflect.TypeToken;
+import com.google.gson.JsonParser;
+import com.google.gson.TypeAdapter;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 import io.ballerina.sonar.SonarBallerinaException;
+import io.ballerina.sonar.internal.RuleInfo.Impact;
+import io.ballerina.sonar.internal.RuleInfo.Lifecycle;
+import io.ballerina.sonar.internal.RuleInfo.Owasp;
+import io.ballerina.sonar.internal.RuleInfo.Rule;
+import io.ballerina.sonar.internal.RuleInfo.Sonar;
+import io.ballerina.sonar.internal.RuleInfo.Stage;
+import io.ballerina.sonar.internal.RuleInfo.Standards;
 import io.ballerina.sonar.internal.RuleMetadata.Remediation;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.Impact;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.SecurityStandards;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sonar.api.issue.impact.Severity;
@@ -38,9 +50,12 @@ import org.sonar.api.server.rule.RuleTagFormat;
 import org.sonar.api.server.rule.RulesDefinition.OwaspTop10;
 import org.sonar.api.utils.Duration;
 
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -50,54 +65,100 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Parses the rule-info.json file of the scan tool into the rules of the Ballerina rule repository.
+ * Parses the platform-neutral rule-info.json into the rules of the Ballerina rule repository, deriving the SonarQube
+ * metadata from the generic fields of each rule and its {@code sonar} extension.
  */
 public final class RuleInfoParser {
 
+    static final String SUPPORTED_SCHEMA_MAJOR_VERSION = "1";
+
     private static final Logger LOGGER = LoggerFactory.getLogger(RuleInfoParser.class);
-    private static final Gson GSON = new Gson();
-    private static final Pattern OWASP_CATEGORY = Pattern.compile("A0*(\\d{1,2})");
+    private static final Pattern SCHEMA_VERSION = Pattern.compile("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)");
+    // Gson narrows an out-of-range number to an int, so a CWE or OWASP category such as 4294967297 would become 1
+    private static final TypeAdapter<Integer> EXACT_INTEGER = new TypeAdapter<>() {
+        @Override
+        public void write(JsonWriter out, Integer value) throws IOException {
+            out.value(value);
+        }
+
+        @Override
+        public Integer read(JsonReader in) throws IOException {
+            if (in.peek() == JsonToken.NULL) {
+                in.nextNull();
+                return null;
+            }
+            try {
+                return new BigDecimal(in.nextString()).intValueExact();
+            } catch (NumberFormatException | ArithmeticException e) {
+                return null;
+            }
+        }
+    };
+    private static final Gson GSON = new GsonBuilder().registerTypeAdapter(Integer.class, EXACT_INTEGER).create();
+    private static final int OWASP_TOP_10_YEAR = 2025;
     private static final int OWASP_TOP_10_SIZE = 10;
-    private static final String DEFAULT_SEVERITY = org.sonar.api.rule.Severity.MAJOR;
     private static final int HOURS_IN_DAY = 24;
 
     private RuleInfoParser() {
     }
 
     /**
-     * Parses rule-info.json, skipping a rule that has no key or title, and falling back to defaults for invalid
+     * Parses rule-info.json, skipping a rule that has no key or name, and falling back to defaults for invalid
      * values so that a single bad entry does not stop SonarQube from starting.
      *
      * @param json the content of rule-info.json
      * @return the rules, in the order of the file
-     * @throws SonarBallerinaException if the content is not a JSON array of rules, has no valid rule, or has a tag
-     *                                 or remediation effort that SonarQube would reject
+     * @throws SonarBallerinaException if the content is not a rule-info.json of a supported schema version, or has
+     *                                 no valid rule
      */
     public static List<RuleMetadata> parse(String json) throws SonarBallerinaException {
-        List<ScanToolRuleInfo> ruleInfo;
         try {
-            ruleInfo = GSON.fromJson(json, new TypeToken<List<ScanToolRuleInfo>>() { }.getType());
-        } catch (JsonParseException | IllegalStateException e) {
+            return parse(JsonParser.parseString(json));
+        } catch (JsonParseException e) {
             throw new SonarBallerinaException("Failed to parse rule-info.json", e);
         }
-        if (ruleInfo == null) {
-            throw new SonarBallerinaException("rule-info.json is empty");
+    }
+
+    /**
+     * Parses rule-info.json that is already read as JSON, as {@link #parse(String)} does.
+     *
+     * @param root the content of rule-info.json
+     * @return the rules, in the order of the file
+     * @throws SonarBallerinaException if the content is not a rule-info.json of a supported schema version, or has
+     *                                 no valid rule
+     */
+    static List<RuleMetadata> parse(JsonElement root) throws SonarBallerinaException {
+        if (root == null || !root.isJsonObject()) {
+            throw new SonarBallerinaException("rule-info.json is not an object with a schemaVersion and rules");
+        }
+        JsonObject ruleInfo = root.getAsJsonObject();
+        checkSchemaVersion(ruleInfo.get("schemaVersion"));
+        JsonElement ruleElements = ruleInfo.get("rules");
+        if (ruleElements == null || !ruleElements.isJsonArray()) {
+            throw new SonarBallerinaException("rule-info.json has no rules");
         }
         List<RuleMetadata> rules = new ArrayList<>();
         Set<String> ruleKeys = new HashSet<>();
-        for (ScanToolRuleInfo rule : ruleInfo) {
-            if (rule == null || isBlank(rule.sqKey()) || isBlank(rule.title())) {
-                LOGGER.warn("Skipping a rule in rule-info.json without a key or a title");
+        int index = 0;
+        for (JsonElement ruleElement : ruleElements.getAsJsonArray()) {
+            index++;
+            Rule rule;
+            try {
+                rule = GSON.fromJson(ruleElement, Rule.class);
+            } catch (JsonParseException | IllegalStateException | NumberFormatException e) {
+                LOGGER.warn("Skipping rule {} in rule-info.json, which is invalid: {}", index, e.getMessage());
                 continue;
             }
-            String key = rule.sqKey().strip();
+            if (rule == null || isBlank(rule.key()) || isBlank(rule.name())) {
+                LOGGER.warn("Skipping rule {} in rule-info.json, which has no key or name", index);
+                continue;
+            }
+            String key = rule.key().strip();
             if (!ruleKeys.add(key)) {
                 LOGGER.warn("Skipping the duplicate rule {} in rule-info.json", key);
                 continue;
             }
-            RuleMetadata metadata = toRuleMetadata(rule);
-            checkSonarQubeAccepts(metadata);
-            rules.add(metadata);
+            rules.add(toRuleMetadata(key, rule));
         }
         if (rules.isEmpty()) {
             throw new SonarBallerinaException("rule-info.json has no valid rules");
@@ -105,74 +166,154 @@ public final class RuleInfoParser {
         return rules;
     }
 
-    private static RuleMetadata toRuleMetadata(ScanToolRuleInfo rule) {
-        String key = rule.sqKey().strip();
-        RuleType type = parseEnum(RuleType.class, rule.type(), key, "type");
+    private static void checkSchemaVersion(JsonElement schemaVersion) throws SonarBallerinaException {
+        if (schemaVersion == null || !schemaVersion.isJsonPrimitive()
+                || !schemaVersion.getAsJsonPrimitive().isString()) {
+            throw new SonarBallerinaException("rule-info.json has no schemaVersion string");
+        }
+        String version = schemaVersion.getAsString();
+        Matcher matcher = SCHEMA_VERSION.matcher(version);
+        if (!matcher.matches()) {
+            throw new SonarBallerinaException("Invalid rule-info.json schema version '" + version + "'");
+        }
+        if (!SUPPORTED_SCHEMA_MAJOR_VERSION.equals(matcher.group(1))) {
+            throw new SonarBallerinaException("Unsupported rule-info.json schema version " + version
+                    + ". This plugin supports version " + SUPPORTED_SCHEMA_MAJOR_VERSION + ".x");
+        }
+    }
+
+    private static RuleMetadata toRuleMetadata(String key, Rule rule) {
+        Sonar sonar = rule.extensions() == null ? null : rule.extensions().sonar();
+        String title = sonar != null && !isBlank(sonar.title()) ? sonar.title().strip() : rule.name().strip();
+        RuleType type = parseEnum(RuleType.class, rule.kind(), key, "kind");
         if (type == null) {
             type = RuleType.CODE_SMELL;
         }
-        String severity = parseSeverity(rule.defaultSeverity(), key);
-        Map<SoftwareQuality, Severity> impacts = parseImpacts(rule.impacts(), key);
-        if (impacts.isEmpty() && type != RuleType.SECURITY_HOTSPOT) {
-            impacts.put(toSoftwareQuality(type), toImpactSeverity(severity));
+        Severity impactSeverity = parseEnum(Severity.class, rule.severity(), key, "severity");
+        if (impactSeverity == null) {
+            impactSeverity = Severity.MEDIUM;
         }
-        SecurityStandards standards = rule.securityStandards();
+        Map<SoftwareQuality, Severity> impacts = new EnumMap<>(SoftwareQuality.class);
+        if (type != RuleType.SECURITY_HOTSPOT) {
+            impacts.put(toSoftwareQuality(type), impactSeverity);
+        }
+        if (sonar != null) {
+            impacts.putAll(parseImpacts(sonar.impacts(), key));
+        }
+
+        Standards standards = rule.standards();
         List<Integer> cwe = standards == null || standards.cwe() == null ? List.of()
-                : standards.cwe().stream().filter(Objects::nonNull).distinct().toList();
-        List<OwaspTop10> owasp = standards == null ? List.of()
-                : parseOwaspCategories(standards.owaspTop10Y2025(), key);
+                : standards.cwe().stream().filter(Objects::nonNull).filter(id -> id > 0).distinct().toList();
+        List<OwaspTop10> owasp = standards == null ? List.of() : parseOwaspCategories(standards.owasp(), key);
+        Lifecycle lifecycle = rule.lifecycle();
+        String helpUri = rule.helpUri();
         return new RuleMetadata(
                 key,
-                rule.title().strip(),
+                title,
                 type,
-                parseStatus(rule.status(), key),
-                severity,
+                toStatus(lifecycle),
+                toSonarSeverity(impactSeverity),
                 impacts,
-                parseEnum(CleanCodeAttribute.class, rule.cleanCodeAttribute(), key, "clean code attribute"),
-                parseScope(rule.scope(), key),
-                parseRemediation(rule.remediation(), key),
-                nonBlank(rule.tags()),
+                sonar == null ? null : parseEnum(CleanCodeAttribute.class, sonar.cleanCodeAttribute(), key,
+                        "clean code attribute"),
+                sonar == null ? RuleScope.ALL : parseScope(sonar.scope(), key),
+                sonar == null ? null : parseRemediation(sonar.remediation(), key),
+                toTags(rule.tags(), cwe, owasp, key),
                 cwe,
                 owasp,
-                RuleDescriptionRenderer.render(rule.description(), rule.title().strip(), rule.helpUri(), cwe, owasp));
+                RuleDescriptionRenderer.render(lifecycleNotice(key, lifecycle),
+                        isBlank(rule.fullDescription()) ? rule.description() : rule.fullDescription(),
+                        rule.examples(), sonar == null ? null : sonar.moreInfo(), title, helpUri, cwe, owasp));
     }
 
-    // SonarQube fails to start on these values, so the whole file is rejected and the next source is tried instead
-    private static void checkSonarQubeAccepts(RuleMetadata rule) throws SonarBallerinaException {
-        for (String tag : rule.tags()) {
-            if (!RuleTagFormat.isValid(tag)) {
-                throw new SonarBallerinaException("The rule " + rule.id() + " has the invalid tag '" + tag + "'");
+    /**
+     * Keeps deprecated and removed rules registered, so that projects on the versions that still report them keep
+     * their issues.
+     */
+    private static RuleStatus toStatus(Lifecycle lifecycle) {
+        if (lifecycle != null && (lifecycle.removed() != null || lifecycle.deprecated() != null)) {
+            return RuleStatus.DEPRECATED;
+        }
+        return RuleStatus.READY;
+    }
+
+    /**
+     * Returns the Markdown notice shown at the top of the description of a deprecated or removed rule.
+     */
+    static String lifecycleNotice(String key, Lifecycle lifecycle) {
+        if (lifecycle == null) {
+            return null;
+        }
+        if (lifecycle.removed() != null) {
+            return notice(key, lifecycle.removed(), "**Removed:** this rule is no longer reported from ",
+                    ". Projects on earlier versions still report it.");
+        }
+        if (lifecycle.deprecated() != null) {
+            return notice(key, lifecycle.deprecated(), "**Deprecated:** this rule will be removed. It is deprecated "
+                    + "from ", ".");
+        }
+        return null;
+    }
+
+    private static String notice(String key, Stage stage, String prefix, String suffix) {
+        List<String> versions = new ArrayList<>();
+        if (!isBlank(stage.distribution())) {
+            versions.add("Ballerina " + stage.distribution().strip());
+        }
+        if (!isBlank(stage.scanTool())) {
+            versions.add("scan tool " + stage.scanTool().strip());
+        }
+        int separator = key.lastIndexOf(':');
+        if (!isBlank(stage.library()) && separator > 0) {
+            versions.add(key.substring(0, separator) + " " + stage.library().strip());
+        }
+        StringBuilder notice = new StringBuilder();
+        if (versions.isEmpty()) {
+            notice.append(prefix, 0, prefix.lastIndexOf(" from ")).append(suffix);
+        } else {
+            notice.append(prefix).append(joinVersions(versions)).append(suffix);
+        }
+        if (!isBlank(stage.reason())) {
+            notice.append(' ').append(stage.reason().strip());
+        }
+        if (!isBlank(stage.replacedBy())) {
+            notice.append(" Use the rule `").append(stage.replacedBy().strip()).append("` instead.");
+        }
+        return notice.toString();
+    }
+
+    private static String joinVersions(List<String> versions) {
+        if (versions.size() == 1) {
+            return versions.get(0);
+        }
+        return String.join(", ", versions.subList(0, versions.size() - 1)) + " and " + versions.get(
+                versions.size() - 1);
+    }
+
+    /**
+     * Returns the tags of the rule followed by the tags of its security standards. A tag that SonarQube would
+     * reject is skipped, since SonarQube fails to start on it.
+     */
+    private static List<String> toTags(List<String> tags, List<Integer> cwe, List<OwaspTop10> owasp, String key) {
+        Set<String> derived = new LinkedHashSet<>();
+        for (String tag : nonBlank(tags)) {
+            String normalized = tag.toLowerCase(Locale.ROOT);
+            if (RuleTagFormat.isValid(normalized)) {
+                derived.add(normalized);
+            } else {
+                LOGGER.warn("Ignoring the invalid tag '{}' of the rule {}", tag, key);
             }
         }
-        Remediation remediation = rule.remediation();
-        if (remediation != null) {
-            checkEffort(remediation.baseEffort(), rule.id());
-            checkEffort(remediation.gapMultiplier(), rule.id());
+        if (!cwe.isEmpty()) {
+            derived.add("cwe");
+            cwe.forEach(id -> derived.add("cwe-" + id));
         }
+        owasp.forEach(category -> derived.add(String.format(Locale.ROOT, "owasp-%d-a%02d", OWASP_TOP_10_YEAR,
+                Integer.parseInt(category.name().substring(1)))));
+        return List.copyOf(derived);
     }
 
-    private static void checkEffort(String effort, String key) throws SonarBallerinaException {
-        if (effort == null) {
-            return;
-        }
-        try {
-            Duration.decode(effort, HOURS_IN_DAY);
-        } catch (IllegalArgumentException e) {
-            throw new SonarBallerinaException("The rule " + key + " has the invalid remediation effort '" + effort
-                    + "'", e);
-        }
-    }
-
-    private static RuleStatus parseStatus(String status, String key) {
-        RuleStatus parsed = parseEnum(RuleStatus.class, status, key, "status");
-        if (parsed == RuleStatus.REMOVED) {
-            LOGGER.warn("Ignoring the status '{}' of the rule {}, which only SonarQube can set", status, key);
-            return RuleStatus.READY;
-        }
-        return parsed == null ? RuleStatus.READY : parsed;
-    }
-
-    private static Remediation parseRemediation(ScanToolRuleInfo.Remediation remediation, String key) {
+    private static Remediation parseRemediation(RuleInfo.Remediation remediation, String key) {
         if (remediation == null) {
             return null;
         }
@@ -200,12 +341,28 @@ public final class RuleInfoParser {
             LOGGER.warn("Ignoring the remediation of the rule {}, since it has no {}", key, missingField);
             return null;
         }
-        return switch (func) {
+        Remediation parsed = switch (func) {
             case "linear" -> new Remediation(DebtRemediationFunction.Type.LINEAR, null, linearFactor, linearDesc);
             case "linear with offset" -> new Remediation(DebtRemediationFunction.Type.LINEAR_OFFSET, linearOffset,
                     linearFactor, linearDesc);
             default -> new Remediation(DebtRemediationFunction.Type.CONSTANT_ISSUE, constantCost, null, null);
         };
+        for (String effort : new String[]{parsed.baseEffort(), parsed.gapMultiplier()}) {
+            if (effort != null && !isValidEffort(effort)) {
+                LOGGER.warn("Ignoring the remediation of the rule {}, since its effort '{}' is invalid", key, effort);
+                return null;
+            }
+        }
+        return parsed;
+    }
+
+    private static boolean isValidEffort(String effort) {
+        try {
+            Duration.decode(effort, HOURS_IN_DAY);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static Map<SoftwareQuality, Severity> parseImpacts(List<Impact> impacts, String key) {
@@ -227,18 +384,6 @@ public final class RuleInfoParser {
         return parsed;
     }
 
-    private static String parseSeverity(String severity, String key) {
-        if (isBlank(severity)) {
-            return DEFAULT_SEVERITY;
-        }
-        String normalized = severity.strip().toUpperCase(Locale.ROOT);
-        if (org.sonar.api.rule.Severity.ALL.contains(normalized)) {
-            return normalized;
-        }
-        LOGGER.warn("Ignoring the invalid severity '{}' of the rule {}", severity, key);
-        return DEFAULT_SEVERITY;
-    }
-
     private static RuleScope parseScope(String scope, String key) {
         if (isBlank(scope)) {
             return RuleScope.ALL;
@@ -254,19 +399,26 @@ public final class RuleInfoParser {
         };
     }
 
-    private static List<OwaspTop10> parseOwaspCategories(List<String> categories, String key) {
-        if (categories == null) {
+    private static List<OwaspTop10> parseOwaspCategories(List<Owasp> owasp, String key) {
+        if (owasp == null) {
             return List.of();
         }
         List<OwaspTop10> parsed = new ArrayList<>();
-        for (String category : nonBlank(categories)) {
-            Matcher matcher = OWASP_CATEGORY.matcher(category.toUpperCase(Locale.ROOT));
-            int number = matcher.matches() ? Integer.parseInt(matcher.group(1)) : 0;
-            if (number < 1 || number > OWASP_TOP_10_SIZE) {
-                LOGGER.warn("Ignoring the invalid OWASP Top 10 category '{}' of the rule {}", category, key);
+        for (Owasp entry : owasp) {
+            if (entry == null || entry.year() == null || entry.year() != OWASP_TOP_10_YEAR
+                    || entry.categories() == null) {
                 continue;
             }
-            parsed.add(OwaspTop10.valueOf("A" + number));
+            for (Integer category : entry.categories()) {
+                if (category == null || category < 1 || category > OWASP_TOP_10_SIZE) {
+                    LOGGER.warn("Ignoring the invalid OWASP Top 10 category '{}' of the rule {}", category, key);
+                    continue;
+                }
+                OwaspTop10 value = OwaspTop10.valueOf("A" + category);
+                if (!parsed.contains(value)) {
+                    parsed.add(value);
+                }
+            }
         }
         return parsed;
     }
@@ -291,13 +443,17 @@ public final class RuleInfoParser {
         };
     }
 
-    private static Severity toImpactSeverity(String severity) {
+    /**
+     * Maps the severity of the multi-quality rule mode, which rule-info.json uses, to the severity of the standard
+     * experience.
+     */
+    private static String toSonarSeverity(Severity severity) {
         return switch (severity) {
-            case org.sonar.api.rule.Severity.BLOCKER -> Severity.BLOCKER;
-            case org.sonar.api.rule.Severity.CRITICAL -> Severity.HIGH;
-            case org.sonar.api.rule.Severity.MINOR -> Severity.LOW;
-            case org.sonar.api.rule.Severity.INFO -> Severity.INFO;
-            default -> Severity.MEDIUM;
+            case BLOCKER -> org.sonar.api.rule.Severity.BLOCKER;
+            case HIGH -> org.sonar.api.rule.Severity.CRITICAL;
+            case MEDIUM -> org.sonar.api.rule.Severity.MAJOR;
+            case LOW -> org.sonar.api.rule.Severity.MINOR;
+            case INFO -> org.sonar.api.rule.Severity.INFO;
         };
     }
 

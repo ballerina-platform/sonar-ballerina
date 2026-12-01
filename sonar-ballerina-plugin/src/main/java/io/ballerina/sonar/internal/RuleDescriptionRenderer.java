@@ -18,11 +18,10 @@
 
 package io.ballerina.sonar.internal;
 
+import io.ballerina.sonar.internal.RuleInfo.CodeBlock;
+import io.ballerina.sonar.internal.RuleInfo.Example;
+import io.ballerina.sonar.internal.RuleInfo.Link;
 import io.ballerina.sonar.internal.RuleMetadata.RuleDescription;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.CodeBlock;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.Description;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.Example;
-import io.ballerina.sonar.internal.ScanToolRuleInfo.Link;
 import org.commonmark.Extension;
 import org.commonmark.ext.gfm.tables.TablesExtension;
 import org.commonmark.node.Node;
@@ -72,25 +71,35 @@ final class RuleDescriptionRenderer {
     private RuleDescriptionRenderer() {
     }
 
-    static RuleDescription render(Description description, String title, String helpUri, List<Integer> cwe,
-                                  List<OwaspTop10> owaspTop10) {
-        String rootCause = null;
-        String howToFix = null;
-        List<Link> extraLinks = List.of();
-        if (description != null) {
-            rootCause = renderMarkdown(description.whyIsThisAnIssue());
-            if (description.howToFix() != null) {
-                howToFix = renderExamples(orEmpty(description.howToFix().examples()));
-            }
-            extraLinks = orEmpty(description.moreInfo());
-        }
-        String resources = renderLinks(moreInfoLinks(title, helpUri, cwe, owaspTop10, extraLinks));
-        if (rootCause == null && howToFix == null) {
+    /**
+     * Renders the description sections of a rule.
+     *
+     * @param notice      a Markdown notice shown first, such as the deprecation of the rule, or {@code null}
+     * @param rootCause   the Markdown explanation of why the rule reports an issue, or {@code null}
+     * @param examples    the noncompliant and compliant code examples, or {@code null}
+     * @param moreInfo    extra links of the rule, or {@code null}
+     * @param title       the rule title
+     * @param helpUri     the URL of the rule documentation, or {@code null}
+     * @param cwe         the CWE identifiers of the rule
+     * @param owaspTop10  the OWASP Top 10:2025 categories of the rule
+     * @return the description sections
+     */
+    static RuleDescription render(String notice, String rootCause, List<Example> examples, List<Link> moreInfo,
+                                  String title, String helpUri, List<Integer> cwe, List<OwaspTop10> owaspTop10) {
+        String renderedRootCause = renderMarkdown(rootCause);
+        String howToFix = renderExamples(orEmpty(examples));
+        String resources = renderLinks(moreInfoLinks(title, helpUri, cwe, owaspTop10, orEmpty(moreInfo)));
+        if (renderedRootCause == null && howToFix == null) {
             // SonarQube rejects a rule without a description, so an undocumented rule points to the rule docs
             URI docs = Objects.requireNonNullElse(toWebUri(helpUri), RULE_DOCS_PAGE_URI);
-            rootCause = renderMarkdown("Visit <" + docs + "> for details.");
+            renderedRootCause = renderMarkdown("Visit <" + docs + "> for details.");
         }
-        return new RuleDescription(rootCause, howToFix, resources);
+        String renderedNotice = renderMarkdown(notice);
+        if (renderedNotice != null) {
+            renderedRootCause = renderedRootCause == null ? renderedNotice
+                    : renderedNotice + "\n" + renderedRootCause;
+        }
+        return new RuleDescription(renderedRootCause, howToFix, resources);
     }
 
     static String renderMarkdown(String markdown) {
