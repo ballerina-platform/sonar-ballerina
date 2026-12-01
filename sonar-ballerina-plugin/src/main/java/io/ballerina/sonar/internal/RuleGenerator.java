@@ -99,8 +99,8 @@ public final class RuleGenerator {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration FETCH_TIMEOUT = Duration.ofSeconds(30);
     private static final int MAX_RULE_INFO_BYTES = 10 * 1024 * 1024;
-    // The cache wraps a rule-info.json of up to MAX_RULE_INFO_BYTES with its URI and ETag
-    private static final int MAX_CACHE_BYTES = MAX_RULE_INFO_BYTES + 64 * 1024;
+    // Gson escapes U+2028 and U+2029, which can double the size of a rule-info.json in the cache
+    private static final int MAX_CACHE_BYTES = 2 * MAX_RULE_INFO_BYTES + 64 * 1024;
     private static final int DEFAULT_HTTPS_PROXY_PORT = 443;
     private static final int DEFAULT_HTTP_PROXY_PORT = 80;
     private static final Path DEFAULT_CACHE_DIR = Paths.get(System.getProperty("user.home"), ".sonar-ballerina");
@@ -397,7 +397,13 @@ public final class RuleGenerator {
             return read().map(cache -> cache.get(ETAG_KEY))
                     .filter(JsonElement::isJsonPrimitive)
                     .map(JsonElement::getAsString)
-                    .filter(etag -> !etag.isBlank());
+                    .filter(etag -> !etag.isBlank())
+                    .filter(Cache::isValidHeaderValue);
+        }
+
+        // HttpRequest.Builder rejects a header value with a control character, before any fallback can run
+        private static boolean isValidHeaderValue(String value) {
+            return value.chars().allMatch(c -> c == '\t' || (c >= 0x20 && c != 0x7f));
         }
 
         Optional<List<RuleMetadata>> load() {
@@ -449,7 +455,13 @@ public final class RuleGenerator {
             try {
                 Files.createDirectories(cacheDir);
                 staged = Files.createTempFile(cacheDir, CACHE_FILE, ".tmp");
-                Files.writeString(staged, cache.toString(), StandardCharsets.UTF_8);
+                byte[] serialized = cache.toString().getBytes(StandardCharsets.UTF_8);
+                if (serialized.length > MAX_CACHE_BYTES) {
+                    LOGGER.warn("Keeping the previous cache at {}, since the fetched rules exceed {} bytes when cached",
+                            file, MAX_CACHE_BYTES);
+                    return;
+                }
+                Files.write(staged, serialized);
                 try {
                     Files.move(staged, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
                 } catch (AtomicMoveNotSupportedException e) {

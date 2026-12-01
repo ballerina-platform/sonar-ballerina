@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -63,6 +64,7 @@ public class RuleGeneratorTest {
     private final AtomicInteger etagRequests = new AtomicInteger();
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private HttpServer server;
+    private ExecutorService executor;
     private Path cacheDir;
 
     @BeforeMethod
@@ -120,18 +122,23 @@ public class RuleGeneratorTest {
                 // The client gives up before the body completes
             }
         });
-        server.setExecutor(Executors.newCachedThreadPool());
+        executor = Executors.newCachedThreadPool();
+        server.setExecutor(executor);
         server.start();
         cacheDir = Files.createTempDirectory("sonar-ballerina");
     }
 
     @AfterMethod
     void tearDown() throws IOException {
-        server.stop(0);
-        try (Stream<Path> paths = Files.walk(cacheDir)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(path);
+        try {
+            server.stop(0);
+            try (Stream<Path> paths = Files.walk(cacheDir)) {
+                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(path);
+                }
             }
+        } finally {
+            executor.shutdownNow();
         }
     }
 
@@ -211,6 +218,18 @@ public class RuleGeneratorTest {
         } finally {
             generator.fetchTimeout = fetchTimeout;
         }
+    }
+
+    @Test(description = "A cached ETag that is not a valid header value is not sent")
+    void testInvalidCachedEtag() throws SonarBallerinaException, IOException {
+        load(uri("/etag"));
+        RuleGenerator.getInstance().cacheFetchedRules();
+        Path cacheFile = cacheDir.resolve(RuleGenerator.CACHE_FILE);
+        JsonObject cache = JsonParser.parseString(Files.readString(cacheFile)).getAsJsonObject();
+        cache.addProperty("etag", "bad\netag");
+        Files.writeString(cacheFile, cache.toString());
+        Assert.assertEquals(load(uri("/etag")).get(0).name(), "Central");
+        Assert.assertEquals(receivedEtags.get("/etag"), "");
     }
 
     @Test(description = "A response larger than the limit is rejected without reading all of it")
