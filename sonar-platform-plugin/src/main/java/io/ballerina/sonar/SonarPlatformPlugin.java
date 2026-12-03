@@ -17,52 +17,57 @@
 
 package io.ballerina.sonar;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import io.ballerina.scan.Issue;
 import io.ballerina.scan.PlatformPluginContext;
 import io.ballerina.scan.StaticCodeAnalysisPlatformPlugin;
-import io.ballerina.scan.internal.IssueImpl;
 import io.ballerina.toml.api.Toml;
 import io.ballerina.toml.semantic.ast.TomlStringValueNode;
 import io.ballerina.toml.semantic.ast.TomlValueNode;
 import org.apache.commons.lang3.SystemUtils;
 
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
-import static io.ballerina.sonar.Constants.END_LINE;
-import static io.ballerina.sonar.Constants.END_LINE_OFFSET;
-import static io.ballerina.sonar.Constants.FILE_NAME;
-import static io.ballerina.sonar.Constants.FILE_PATH;
-import static io.ballerina.sonar.Constants.ISSUES_FILE_PATH;
-import static io.ballerina.sonar.Constants.MESSAGE;
-import static io.ballerina.sonar.Constants.RULE_ID;
-import static io.ballerina.sonar.Constants.RULE_KIND;
-import static io.ballerina.sonar.Constants.SOURCE;
-import static io.ballerina.sonar.Constants.START_LINE;
+import static io.ballerina.sonar.Constants.HANDOFF_FILE;
 import static io.ballerina.sonar.Constants.PLATFORM_NAME;
-import static io.ballerina.sonar.Constants.START_LINE_OFFSET;
+import static io.ballerina.sonar.Constants.SARIF_REPORT_PATH;
+import static io.ballerina.sonar.Constants.SONAR_SARIF_REPORT_PATHS;
 
 /**
  * Represents the implementation of the {@link StaticCodeAnalysisPlatformPlugin} for reporting issues to SonarQube.
+ * It saves the issues as a SARIF report and runs SonarScanner on it. When the server has the Ballerina plugin, the
+ * report goes to its sensor, which reports the issues against the Ballerina rules; otherwise, as on SonarQube Cloud,
+ * Sonar's built-in SARIF import reports them as external issues, with a warning. Setting {@code useSarifHandoff = true}
+ * in the {@code [[platform]]} table of Scan.toml always hands the report to Sonar's SARIF import, without asking the
+ * server.
  *
  * @since 0.1.0
  */
 public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String SCANNER = "sonar-scanner";
     private static final String PROJECT_VERSION = "sonar.projectVersion";
+    private static final String PROPERTIES_PATH_ARG = "sonarProjectPropertiesPath";
+    static final String USE_SARIF_HANDOFF_ARG = "useSarifHandoff";
+    private static final String DEFAULT_PROPERTIES_FILE = "sonar-project.properties";
+    private static final String HOST_URL = "sonar.host.url";
+    private static final String TOKEN = "sonar.token";
+    private static final String LEGACY_TOKEN = "sonar.login";
+    private static final String HOST_URL_ENV = "SONAR_HOST_URL";
+    private static final String TOKEN_ENV = "SONAR_TOKEN";
+    private static final String DEFAULT_HOST_URL = "http://localhost:9000";
     private static final Pattern PLAIN_COMMAND_NAME = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String NON_BALLERINA_FILES = String.join(",", "**/*.java", "**/*.xml", "**/*.yaml",
             "**/*.go", "**/*.kt", "**/*.js", "**/*.html", "**/*.YAML", "**/*.rb", "**/*.scala", "**/*.py");
@@ -71,16 +76,20 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private final String scanner;
     private final boolean windows;
     private final Path projectDir;
+    private final SonarServer sonarServer;
+    private final Map<String, String> environment;
     private PlatformPluginContext platformPluginContext;
 
     public SonarPlatformPlugin() {
-        this(SCANNER, SystemUtils.IS_OS_WINDOWS, Path.of(System.getProperty("user.dir")));
+        this(SCANNER, SystemUtils.IS_OS_WINDOWS, Path.of(System.getProperty("user.dir")), System.getenv());
     }
 
-    SonarPlatformPlugin(String scanner, boolean windows, Path projectDir) {
+    SonarPlatformPlugin(String scanner, boolean windows, Path projectDir, Map<String, String> environment) {
         this.scanner = scanner;
         this.windows = windows;
         this.projectDir = projectDir;
+        this.sonarServer = new SonarServer();
+        this.environment = Map.copyOf(environment);
     }
 
     @Override
@@ -95,12 +104,14 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
 
     @Override
     public void onScan(List<Issue> issues) {
-        Path issuesFile = saveIssues(issues);
+        Path report = saveReport(issues);
         if (platformPluginContext.initiatedByPlatform()) {
             return;
         }
 
-        ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner, scannerArguments(issuesFile)))
+        boolean ballerinaPlugin = useBallerinaSensor(System.err);
+        ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner,
+                scannerArguments(report, ballerinaPlugin)))
                 .directory(projectDir.toFile())
                 .redirectErrorStream(true)
                 .redirectInput(ProcessBuilder.Redirect.INHERIT);
@@ -108,21 +119,58 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     }
 
     /**
+     * Returns whether the report goes to the sensor of the Ballerina plugin. With {@code useSarifHandoff = true}, it
+     * goes to Sonar's SARIF import without asking the server; otherwise it goes there, with a warning, only when the
+     * server does not have the Ballerina plugin.
+     *
+     * @param log the stream to write the warning to
+     * @return whether the report goes to the sensor of the Ballerina plugin
+     */
+    boolean useBallerinaSensor(PrintStream log) {
+        if (useSarifHandoff()) {
+            return false;
+        }
+        String hostUrl = hostUrl();
+        if (sonarServer.hasBallerinaPlugin(hostUrl, token())) {
+            return true;
+        }
+        log.println("WARNING: " + hostUrl + " does not have the Ballerina plugin, so Sonar's SARIF import reports "
+                + "the Ballerina issues as external issues, which the Ballerina quality profile does not apply to. "
+                + "Install the plugin, or set " + USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of "
+                + "Scan.toml to use the SARIF import deliberately.");
+        return false;
+    }
+
+    private boolean useSarifHandoff() {
+        String value = platformPluginContext.platformArgs().get(USE_SARIF_HANDOFF_ARG);
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalStateException(USE_SARIF_HANDOFF_ARG + " in the [[platform]] table of "
+                    + "Scan.toml must be true or false, not " + value);
+        };
+    }
+
+    /**
      * Builds the arguments of the scanner. As {@code -D} arguments, they override any value in the properties file.
      * The package version in {@code Ballerina.toml} becomes {@code sonar.projectVersion}. The Ballerina test
      * directories are indexed as test code, and left out of the main code, since a file cannot be both.
      *
-     * @param issuesFile the file that holds the issues found
+     * @param report          the SARIF report of the issues found
+     * @param ballerinaPlugin whether the server has the Ballerina plugin, whose sensor then reads the report
      * @return the arguments of the scanner
      */
-    List<String> scannerArguments(Path issuesFile) {
+    List<String> scannerArguments(Path report, boolean ballerinaPlugin) {
         List<String> scannerArguments = new ArrayList<>();
         scannerArguments.add("-Dsonar.exclusions=" + NON_BALLERINA_FILES + "," + TEST_DIRECTORIES);
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
         scannerArguments.add("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES);
-        scannerArguments.add("-DanalyzedResultsPath=" + issuesFile);
-        String sonarProjectPropertiesPath = platformPluginContext.platformArgs().get("sonarProjectPropertiesPath");
+        scannerArguments.add("-D" + (ballerinaPlugin ? SARIF_REPORT_PATH : SONAR_SARIF_REPORT_PATHS) + "=" + report);
+        String sonarProjectPropertiesPath = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
         if (sonarProjectPropertiesPath != null) {
             scannerArguments.add("-Dproject.settings=" + sonarProjectPropertiesPath);
         }
@@ -221,31 +269,55 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                 .filter(value -> !value.isEmpty());
     }
 
-    private Path saveIssues(List<Issue> issues) {
-        JsonArray issuesAsJson = new JsonArray();
-        issues.forEach(issue -> {
-            IssueImpl reportedIssue = (IssueImpl) issue;
-            JsonObject issueObject = new JsonObject();
-            issueObject.addProperty(START_LINE, reportedIssue.location().lineRange().startLine().line());
-            issueObject.addProperty(START_LINE_OFFSET, reportedIssue.location().lineRange().startLine().offset());
-            issueObject.addProperty(END_LINE, reportedIssue.location().lineRange().endLine().line());
-            issueObject.addProperty(END_LINE_OFFSET, reportedIssue.location().lineRange().endLine().offset());
-            issueObject.addProperty(RULE_ID, reportedIssue.rule().id());
-            issueObject.addProperty(MESSAGE, reportedIssue.rule().description());
-            issueObject.addProperty(RULE_KIND, reportedIssue.rule().kind().toString());
-            issueObject.addProperty(SOURCE, reportedIssue.source().toString());
-            issueObject.addProperty(FILE_NAME, reportedIssue.fileName());
-            issueObject.addProperty(FILE_PATH, reportedIssue.filePath());
-            issuesAsJson.add(issueObject);
-        });
+    /**
+     * Returns the URL of the server, looked up only where SonarScanner looks for it, so that the server asked is the
+     * one SonarScanner reports to: the {@code SONAR_HOST_URL} environment variable and the properties file, or else
+     * the URL SonarScanner defaults to. The platform arguments are not read, since SonarScanner does not get them.
+     */
+    String hostUrl() {
+        String hostUrl = setting(HOST_URL, HOST_URL_ENV).orElse(DEFAULT_HOST_URL);
+        return hostUrl.endsWith("/") ? hostUrl.substring(0, hostUrl.length() - 1) : hostUrl;
+    }
 
-        Gson gson = new GsonBuilder().setPrettyPrinting().create();
-        String jsonOutput = gson.toJson(issuesAsJson);
-        Path destination = projectDir.resolve(ISSUES_FILE_PATH).toAbsolutePath();
-        try (FileWriter writer = new FileWriter(destination.toFile(), StandardCharsets.UTF_8)) {
-            writer.write(jsonOutput);
+    Optional<String> token() {
+        return setting(TOKEN, TOKEN_ENV).or(() -> setting(LEGACY_TOKEN, null));
+    }
+
+    private Optional<String> setting(String property, String environmentVariable) {
+        Properties properties = projectProperties();
+        return Stream.of(environmentVariable == null ? null : environment.get(environmentVariable),
+                        properties.getProperty(property))
+                .filter(value -> value != null && !value.isBlank())
+                .map(String::trim)
+                .findFirst();
+    }
+
+    /**
+     * Reads the properties file that SonarScanner reads: {@code project.settings}, which SonarScanner resolves against
+     * the directory it runs in, or else {@code sonar-project.properties} there.
+     */
+    private Properties projectProperties() {
+        String path = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
+        Path propertiesFile = projectDir.resolve(path != null ? path : DEFAULT_PROPERTIES_FILE);
+        Properties properties = new Properties();
+        if (Files.isRegularFile(propertiesFile)) {
+            try (Reader reader = Files.newBufferedReader(propertiesFile, StandardCharsets.UTF_8)) {
+                properties.load(reader);
+            } catch (IOException | IllegalArgumentException ex) {
+                // An unreadable file is left to SonarScanner, which reports it
+            }
+        }
+        return properties;
+    }
+
+    private Path saveReport(List<Issue> issues) {
+        Path destination = projectDir.resolve(HANDOFF_FILE).toAbsolutePath();
+        try {
+            Files.writeString(destination, SarifWriter.write(SarifWriter.entries(issues), projectDir),
+                    StandardCharsets.UTF_8);
         } catch (IOException ex) {
-            throw new RuntimeException(ex);
+            throw new IllegalStateException("Unable to save the SARIF report " + destination + ": "
+                    + ex.getMessage(), ex);
         }
         return destination;
     }
