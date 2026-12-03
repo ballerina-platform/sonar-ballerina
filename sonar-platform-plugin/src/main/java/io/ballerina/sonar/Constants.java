@@ -27,15 +27,9 @@ public final class Constants {
     }
 
     static final String PLATFORM_NAME = "sonarqube";
-    static final String ISSUES_FILE_PATH = "ballerina-static-code-analysis-results.json";
-    static final String START_LINE = "startLine";
-    static final String START_LINE_OFFSET = "startLineOffset";
-    static final String END_LINE = "endLine";
-    static final String END_LINE_OFFSET = "endLineOffset";
-    static final String RULE_ID = "ruleID";
-    static final String MESSAGE = "message";
-    static final String RULE_KIND = "ruleKind";
-    static final String SOURCE = "source";
-    static final String FILE_NAME = "fileName";
-    static final String FILE_PATH = "filePath";
+    // Read by the Ballerina Sensor of the server plugin
+    static final String SARIF_REPORT_PATH = "sonar.ballerina.sarifReportPath";
+    // Read by Sonar's built-in SARIF import, which reports every result as an external issue
+    static final String SONAR_SARIF_REPORT_PATHS = "sonar.sarifReportPaths";
+    static final String HANDOFF_FILE = "sonar-handoff.sarif";
 }

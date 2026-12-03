@@ -41,8 +41,11 @@ public final class Constants {
     static final String FILE_SUFFIXES_DEFAULT_VALUE = "bal";
 
     // Sensor
+    static final String SARIF_REPORT_PATH = "sonar.ballerina.sarifReportPath";
+    // Sonar's built-in SARIF import, which reports every result as an external issue
+    static final String GENERIC_SARIF_REPORT_PATHS = "sonar.sarifReportPaths";
+    // The legacy JSON results file, which platform plugins before 0.4.1 pass
     static final String ANALYSIS_RESULTS_FILE_PATH = "analyzedResultsPath";
-    static final String ISSUES_FILE_PATH = "ballerina-static-code-analysis-results.json";
     static final String ISSUE_FILE_PATH = "filePath";
     static final String ISSUE_SOURCE = "source";
     static final String ISSUE_RULE_ID = "ruleID";
@@ -56,5 +59,4 @@ public final class Constants {
     static final String EXTERNAL = "EXTERNAL";
     static final String BUG = "BUG";
     static final String VULNERABILITY = "VULNERABILITY";
-    static final int SONAR_SCANNER_OFFSET = 1;
 }

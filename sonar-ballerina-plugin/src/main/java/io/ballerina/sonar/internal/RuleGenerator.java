@@ -41,6 +41,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Loads the rules of the Ballerina rule repository from the rule-info.json file of the scan tool.
@@ -93,6 +95,24 @@ public final class RuleGenerator {
             rules = List.copyOf(loadRules(ruleInfoUris, DEFAULT_RULE_CACHE_PATH));
         }
         return List.copyOf(rules);
+    }
+
+    /**
+     * Returns the keys of the rules in the snapshot of rule-info.json bundled with the plugin. The sensor runs on the
+     * analysis machine, which does not see the rules the server fetched, so it uses these to tell a rule of the
+     * repository from one that the server does not have.
+     *
+     * @return the rule keys, or an empty set when the snapshot cannot be read
+     */
+    public static Set<String> bundledRuleKeys() {
+        try {
+            return RuleInfoParser.parse(readBundledResource(BUNDLED_RULE_INFO_PATH)).stream()
+                    .map(RuleMetadata::id)
+                    .collect(Collectors.toUnmodifiableSet());
+        } catch (SonarBallerinaException e) {
+            LOGGER.warn("Failed to read the bundled Ballerina rules: {}", describe(e));
+            return Set.of();
+        }
     }
 
     /**
