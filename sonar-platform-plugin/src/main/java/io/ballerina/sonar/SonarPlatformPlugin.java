@@ -270,8 +270,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     }
 
     /**
-     * Returns the URL of the server, looked up where SonarScanner looks for it: the platform arguments, the
-     * {@code SONAR_HOST_URL} environment variable and the properties file, or else the URL SonarScanner defaults to.
+     * Returns the URL of the server, looked up only where SonarScanner looks for it, so that the server asked is the
+     * one SonarScanner reports to: the {@code SONAR_HOST_URL} environment variable and the properties file, or else
+     * the URL SonarScanner defaults to. The platform arguments are not read, since SonarScanner does not get them.
      */
     String hostUrl() {
         String hostUrl = setting(HOST_URL, HOST_URL_ENV).orElse(DEFAULT_HOST_URL);
@@ -284,14 +285,17 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
 
     private Optional<String> setting(String property, String environmentVariable) {
         Properties properties = projectProperties();
-        return Stream.of(platformPluginContext.platformArgs().get(property),
-                        environmentVariable == null ? null : environment.get(environmentVariable),
+        return Stream.of(environmentVariable == null ? null : environment.get(environmentVariable),
                         properties.getProperty(property))
                 .filter(value -> value != null && !value.isBlank())
                 .map(String::trim)
                 .findFirst();
     }
 
+    /**
+     * Reads the properties file that SonarScanner reads: {@code project.settings}, which SonarScanner resolves against
+     * the directory it runs in, or else {@code sonar-project.properties} there.
+     */
     private Properties projectProperties() {
         String path = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
         Path propertiesFile = projectDir.resolve(path != null ? path : DEFAULT_PROPERTIES_FILE);

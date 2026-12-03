@@ -70,7 +70,7 @@ class SonarServer {
         try {
             host = new URI(hostUrl);
         } catch (URISyntaxException ex) {
-            throw new IllegalStateException("sonar.host.url " + hostUrl + " is not a valid URL", ex);
+            throw failure(hostUrl, "sonar.host.url " + hostUrl + " is not a valid URL");
         }
         if (isSonarCloud(host)) {
             return false;
@@ -137,7 +137,9 @@ class SonarServer {
 
     private static IllegalStateException failure(String hostUrl, String reason) {
         return new IllegalStateException("Unable to check whether the SonarQube server at " + hostUrl
-                + " has the Ballerina plugin: " + reason);
+                + " has the Ballerina plugin: " + reason + ". To report without this check, set "
+                + SonarPlatformPlugin.USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of Scan.toml, "
+                + "which reports the issues through Sonar's SARIF import as external issues");
     }
 
     private static String describe(IOException ex) {

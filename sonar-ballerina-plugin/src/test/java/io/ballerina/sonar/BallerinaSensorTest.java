@@ -31,6 +31,7 @@ import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -166,6 +167,54 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertNotNull(line);
         Assert.assertEquals(line.start().line(), 17);
         Assert.assertEquals(line.end().line(), 17);
+    }
+
+    @Test(description = "Test that a base chained to another base is resolved, and that only accepted "
+            + "suppressions suppress a result")
+    void testSarifReportWithChainedBaseAndSuppressionStatus() throws IOException {
+        Path projectDir = project().toAbsolutePath();
+        URI root = projectDir.getParent().toUri();
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "ballerina:1", "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}}
+                    ]}},
+                    "originalUriBaseIds": {
+                      "ROOT": {"uri": "__root__"},
+                      "PROJECT": {"uri": "__project__", "uriBaseId": "ROOT"},
+                      "LOOP": {"uri": "loop/", "uriBaseId": "LOOP"}
+                    },
+                    "results": [
+                      {"ruleId": "ballerina:1", "message": {"text": "Rejected"},
+                       "suppressions": [{"kind": "external", "status": "rejected"}],
+                       "locations": [{"physicalLocation": {
+                         "artifactLocation": {"uri": "main.bal", "uriBaseId": "PROJECT"},
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]},
+                      {"ruleId": "ballerina:1", "message": {"text": "Accepted"},
+                       "suppressions": [{"kind": "external", "status": "accepted"}],
+                       "locations": [{"physicalLocation": {
+                         "artifactLocation": {"uri": "main.bal", "uriBaseId": "PROJECT"},
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]},
+                      {"ruleId": "ballerina:1", "message": {"text": "Cycle"},
+                       "locations": [{"physicalLocation": {
+                         "artifactLocation": {"uri": "main.bal", "uriBaseId": "LOOP"},
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]}
+                    ]
+                  }]
+                }
+                """.replace("__root__", root.toString())
+                .replace("__project__", root.relativize(projectDir.toUri()).toString()), StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        List<Issue> issues = context.allIssues().stream().toList();
+        Assert.assertEquals(issues.size(), 2);
+        assertIssue(issues.get(0), "ballerina:ballerina:1", "Rejected", 21, 17, 21, 39);
+        assertIssue(issues.get(1), "ballerina:ballerina:1", "Cycle", 21, 17, 21, 39);
     }
 
     @Test(description = "Test that a rule of the bal scan report without a source is reported against the "

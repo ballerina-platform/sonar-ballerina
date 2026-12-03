@@ -30,9 +30,11 @@ import org.sonar.api.rules.RuleType;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static io.ballerina.sonar.Constants.BUG;
 import static io.ballerina.sonar.Constants.BUILT_IN;
@@ -112,20 +114,39 @@ final class SarifReportReader {
             return baseIds;
         }
         for (String id : originalUriBaseIds.keySet()) {
-            String uri = string(object(originalUriBaseIds, id), "uri");
-            if (uri == null) {
-                continue;
-            }
-            try {
-                URI base = URI.create(uri);
-                if (base.isAbsolute()) {
-                    baseIds.put(id, base);
-                }
-            } catch (IllegalArgumentException ex) {
-                // A base that is not a URI is left out, so its paths resolve against the base directory
-            }
+            resolveBaseId(originalUriBaseIds, id, new HashSet<>()).ifPresent(base -> baseIds.put(id, base));
         }
         return baseIds;
+    }
+
+    /**
+     * Resolves a base to an absolute URI, through the bases that a relative base names in its {@code uriBaseId}. A base
+     * that is not a URI, does not resolve to an absolute URI or is part of a cycle is left out, so its paths resolve
+     * against the base directory.
+     */
+    private static Optional<URI> resolveBaseId(JsonObject originalUriBaseIds, String id, Set<String> visited) {
+        if (!visited.add(id)) {
+            return Optional.empty();
+        }
+        JsonObject location = object(originalUriBaseIds, id);
+        String uri = string(location, "uri");
+        if (uri == null) {
+            return Optional.empty();
+        }
+        URI base;
+        try {
+            base = URI.create(uri);
+        } catch (IllegalArgumentException ex) {
+            return Optional.empty();
+        }
+        if (base.isAbsolute()) {
+            return Optional.of(base);
+        }
+        String parentId = string(location, "uriBaseId");
+        if (parentId == null) {
+            return Optional.empty();
+        }
+        return resolveBaseId(originalUriBaseIds, parentId, visited).map(parent -> parent.resolve(base));
     }
 
     private static Optional<ReportedIssue> readResult(JsonObject result, JsonArray rules,
@@ -172,10 +193,22 @@ final class SarifReportReader {
                 severity(level), ruleName, Html.ruleDescription(description, string(rule, "helpUri"))));
     }
 
-    // SARIF marks a result that is not suppressed with an empty array
+    // A suppression without a status is accepted; one that is rejected or under review does not suppress
     private static boolean isSuppressed(JsonObject result) {
         JsonArray suppressions = array(result, "suppressions");
-        return suppressions != null && !suppressions.isEmpty();
+        if (suppressions == null) {
+            return false;
+        }
+        for (JsonElement suppression : suppressions) {
+            if (!suppression.isJsonObject()) {
+                continue;
+            }
+            String status = string(suppression.getAsJsonObject(), "status");
+            if (status == null || "accepted".equals(status)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static JsonObject rule(JsonObject result, JsonArray rules, Map<String, JsonObject> rulesById) {
