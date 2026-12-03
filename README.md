@@ -127,6 +127,8 @@ name = "sonarqube"
 path = "/path/to/sonar-platform-plugin-<version>.jar"
 # Optional: the sonar-project.properties file to use instead of the one at the project root
 sonarProjectPropertiesPath = "/path/to/sonar-project.properties"
+# Optional: always report through Sonar's SARIF import, even when the server has the Ballerina plugin
+useSarifHandoff = true
 ```
 
 | Field | Required | Description |
@@ -134,6 +136,7 @@ sonarProjectPropertiesPath = "/path/to/sonar-project.properties"
 | `name` | Yes | Must be `sonarqube`. |
 | `path` | Yes | The path of `sonar-platform-plugin-<version>.jar`, absolute or relative to the project root. |
 | `sonarProjectPropertiesPath` | No | The path of the properties file, passed to `sonar-scanner` as `project.settings`. A relative path is looked up next to `Scan.toml` first, then in the project. When it is not set, `sonar-scanner` reads `sonar-project.properties` from the directory `bal scan` runs in, so run it from the project root. |
+| `useSarifHandoff` | No | `true` to hand the SARIF report of the issues to Sonar's built-in SARIF import (`sonar.sarifReportPaths`), which reports every issue as an external issue that the Ballerina quality profile does not apply to. Defaults to `false`: the issues go to the Ballerina plugin's sensor and are reported against the Ballerina rules, or, when the server does not have the plugin, as on SonarQube Cloud, go to the SARIF import with a warning. |
 
 ### `sonar-project.properties`
 

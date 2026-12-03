@@ -128,6 +128,11 @@ class BallerinaSensor implements Sensor {
                 .or(() -> context.config().get(ANALYSIS_RESULTS_FILE_PATH))
                 .map(String::trim)
                 .filter(value -> !value.isEmpty());
+        if (path.isEmpty() && context.config().hasKey(GENERIC_SARIF_REPORT_PATHS)) {
+            logger.info("No Ballerina report was given; {} imports the Ballerina issues as external issues",
+                    GENERIC_SARIF_REPORT_PATHS);
+            return Optional.empty();
+        }
         if (path.isEmpty()) {
             logger.error("No Ballerina report was given, so no Ballerina issues are reported; set {} to the SARIF "
                     + "report of bal scan, or run bal scan --platforms=sonarqube", SARIF_REPORT_PATH);

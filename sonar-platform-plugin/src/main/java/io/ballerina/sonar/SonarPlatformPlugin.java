@@ -34,6 +34,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -49,7 +50,9 @@ import static io.ballerina.sonar.Constants.SONAR_SARIF_REPORT_PATHS;
  * Represents the implementation of the {@link StaticCodeAnalysisPlatformPlugin} for reporting issues to SonarQube.
  * It saves the issues as a SARIF report and runs SonarScanner on it. When the server has the Ballerina plugin, the
  * report goes to its sensor, which reports the issues against the Ballerina rules; otherwise, as on SonarQube Cloud,
- * Sonar's built-in SARIF import reports them as external issues.
+ * Sonar's built-in SARIF import reports them as external issues, with a warning. Setting {@code useSarifHandoff = true}
+ * in the {@code [[platform]]} table of Scan.toml always hands the report to Sonar's SARIF import, without asking the
+ * server.
  *
  * @since 0.1.0
  */
@@ -57,6 +60,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String SCANNER = "sonar-scanner";
     private static final String PROJECT_VERSION = "sonar.projectVersion";
     private static final String PROPERTIES_PATH_ARG = "sonarProjectPropertiesPath";
+    static final String USE_SARIF_HANDOFF_ARG = "useSarifHandoff";
     private static final String DEFAULT_PROPERTIES_FILE = "sonar-project.properties";
     private static final String HOST_URL = "sonar.host.url";
     private static final String TOKEN = "sonar.token";
@@ -105,13 +109,49 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
             return;
         }
 
-        boolean ballerinaPlugin = sonarServer.hasBallerinaPlugin(hostUrl(), token());
+        boolean ballerinaPlugin = useBallerinaSensor(System.err);
         ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner,
                 scannerArguments(report, ballerinaPlugin)))
                 .directory(projectDir.toFile())
                 .redirectErrorStream(true)
                 .redirectInput(ProcessBuilder.Redirect.INHERIT);
         runScanner(processBuilder, System.err);
+    }
+
+    /**
+     * Returns whether the report goes to the sensor of the Ballerina plugin. With {@code useSarifHandoff = true}, it
+     * goes to Sonar's SARIF import without asking the server; otherwise it goes there, with a warning, only when the
+     * server does not have the Ballerina plugin.
+     *
+     * @param log the stream to write the warning to
+     * @return whether the report goes to the sensor of the Ballerina plugin
+     */
+    boolean useBallerinaSensor(PrintStream log) {
+        if (useSarifHandoff()) {
+            return false;
+        }
+        String hostUrl = hostUrl();
+        if (sonarServer.hasBallerinaPlugin(hostUrl, token())) {
+            return true;
+        }
+        log.println("WARNING: " + hostUrl + " does not have the Ballerina plugin, so Sonar's SARIF import reports "
+                + "the Ballerina issues as external issues, which the Ballerina quality profile does not apply to. "
+                + "Install the plugin, or set " + USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of "
+                + "Scan.toml to use the SARIF import deliberately.");
+        return false;
+    }
+
+    private boolean useSarifHandoff() {
+        String value = platformPluginContext.platformArgs().get(USE_SARIF_HANDOFF_ARG);
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        return switch (value.trim().toLowerCase(Locale.ROOT)) {
+            case "true" -> true;
+            case "false" -> false;
+            default -> throw new IllegalStateException(USE_SARIF_HANDOFF_ARG + " in the [[platform]] table of "
+                    + "Scan.toml must be true or false, not " + value);
+        };
     }
 
     /**

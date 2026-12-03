@@ -275,6 +275,59 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testUseSarifHandoffSkipsServerCheck() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of("useSarifHandoff", "true",
+                "sonar.host.url", server(BALLERINA_SERVER).url())));
+
+        CapturedStreams streams = capture(() -> Assert.assertFalse(plugin.useBallerinaSensor(System.err)));
+        Assert.assertEquals(streams.err(), "");
+        Assert.assertTrue(servers.get(0).requests().isEmpty());
+    }
+
+    @Test
+    public void testBallerinaPluginUsedWhenUseSarifHandoffIsFalse() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of("useSarifHandoff", "false",
+                "sonar.host.url", server(BALLERINA_SERVER).url())));
+
+        CapturedStreams streams = capture(() -> Assert.assertTrue(plugin.useBallerinaSensor(System.err)));
+        Assert.assertEquals(streams.err(), "");
+    }
+
+    @Test
+    public void testFallbackToSarifImportWarns() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(serverContext(SERVER_WITHOUT_BALLERINA));
+
+        CapturedStreams streams = capture(() -> Assert.assertFalse(plugin.useBallerinaSensor(System.err)));
+        Assert.assertTrue(streams.err().startsWith("WARNING: "), streams.err());
+        Assert.assertTrue(streams.err().contains("useSarifHandoff = true"), streams.err());
+    }
+
+    @Test(expectedExceptions = IllegalStateException.class,
+            expectedExceptionsMessageRegExp = "useSarifHandoff .* must be true or false, not yes")
+    public void testInvalidUseSarifHandoff() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of("useSarifHandoff", "yes")));
+
+        plugin.useBallerinaSensor(System.err);
+    }
+
+    @Test
+    public void testOnScanWithUseSarifHandoffHandsReportToSonar() throws IOException {
+        Workspace workspace = workspace();
+        SonarPlatformPlugin plugin = workspace.plugin(0);
+        plugin.init(context(false, Map.of("useSarifHandoff", "true",
+                "sonar.host.url", server(BALLERINA_SERVER).url())));
+        plugin.onScan(List.of());
+
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
+        Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8),
+                expectedArguments("-Dsonar.sarifReportPaths=" + report));
+    }
+
+    @Test
     public void testHostUrlAndTokenDefaults() throws IOException {
         SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
         plugin.init(context(false, Map.of()));
