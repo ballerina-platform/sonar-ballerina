@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -173,7 +174,7 @@ public class BallerinaSensorTest extends AbstractSensorTest {
             + "suppressions suppress a result")
     void testSarifReportWithChainedBaseAndSuppressionStatus() throws IOException {
         Path projectDir = project().toAbsolutePath();
-        URI root = projectDir.getParent().toUri();
+        URI root = Objects.requireNonNull(projectDir.getParent()).toUri();
         Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
                 {
                   "version": "2.1.0",
