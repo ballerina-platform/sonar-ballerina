@@ -76,8 +76,8 @@ final class LegacyReportReader {
         Integer startLineOffset = integer(issue, ISSUE_START_LINE_OFFSET);
         Integer endLine = integer(issue, ISSUE_END_LINE);
         Integer endLineOffset = integer(issue, ISSUE_END_LINE_OFFSET);
-        if (filePath == null || ruleId == null || message == null || source == null || startLine == null
-                || startLineOffset == null || endLine == null || endLineOffset == null) {
+        if (filePath == null || ruleId == null || ruleId.isBlank() || message == null || source == null
+                || startLine == null || startLineOffset == null || endLine == null || endLineOffset == null) {
             resolver.skip("it has missing or malformed fields");
             return Optional.empty();
         }

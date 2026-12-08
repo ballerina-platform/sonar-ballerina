@@ -26,6 +26,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -38,12 +39,13 @@ final class FakeSonarServer implements AutoCloseable {
     private final List<String> authorizations = new CopyOnWriteArrayList<>();
     private boolean closed;
 
-    private FakeSonarServer(int status, String body) throws IOException {
+    private FakeSonarServer(int status, String body, Map<String, String> headers) throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
             requests.add(exchange.getRequestURI().getPath());
             authorizations.add(Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst("Authorization"),
                     ""));
+            headers.forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
             byte[] response = body.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status, response.length);
             try (OutputStream out = exchange.getResponseBody()) {
@@ -54,7 +56,11 @@ final class FakeSonarServer implements AutoCloseable {
     }
 
     static FakeSonarServer start(int status, String body) throws IOException {
-        return new FakeSonarServer(status, body);
+        return new FakeSonarServer(status, body, Map.of());
+    }
+
+    static FakeSonarServer start(int status, String body, Map<String, String> headers) throws IOException {
+        return new FakeSonarServer(status, body, headers);
     }
 
     String url() {

@@ -25,12 +25,14 @@ import io.ballerina.toml.semantic.ast.TomlStringValueNode;
 import io.ballerina.toml.semantic.ast.TomlValueNode;
 import org.apache.commons.lang3.SystemUtils;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,6 +70,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String HOST_URL_ENV = "SONAR_HOST_URL";
     private static final String TOKEN_ENV = "SONAR_TOKEN";
     private static final String DEFAULT_HOST_URL = "http://localhost:9000";
+    private static final String PATH_ENV = "PATH";
+    private static final Path SCANNER_PROPERTIES_FILE = Path.of("conf", "sonar-scanner.properties");
     private static final Pattern PLAIN_COMMAND_NAME = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String NON_BALLERINA_FILES = String.join(",", "**/*.java", "**/*.xml", "**/*.yaml",
             "**/*.go", "**/*.kt", "**/*.js", "**/*.html", "**/*.YAML", "**/*.rb", "**/*.scala", "**/*.py");
@@ -104,18 +108,25 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
 
     @Override
     public void onScan(List<Issue> issues) {
-        Path report = saveReport(issues);
+        // Only the sensor of sonar-ballerina-plugin before 0.4.1 runs bal scan, and it cannot read this report; the
+        // scanner is not run, since that sensor would run bal scan again
+        PrintStream log = System.err;
         if (platformPluginContext.initiatedByPlatform()) {
+            log.println("WARNING: the issues are not reported to SonarQube, as this scan was started by "
+                    + "another platform. The sensor of sonar-ballerina-plugin before 0.4.1 cannot read the report of "
+                    + "this platform plugin, so upgrade the plugin on the server to 0.4.1 or later, and run "
+                    + "bal scan --platforms=sonarqube instead of sonar-scanner.");
             return;
         }
+        Path report = saveReport(issues);
 
-        boolean ballerinaPlugin = useBallerinaSensor(System.err);
+        boolean ballerinaPlugin = useBallerinaSensor(log);
         ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner,
                 scannerArguments(report, ballerinaPlugin)))
                 .directory(projectDir.toFile())
                 .redirectErrorStream(true)
                 .redirectInput(ProcessBuilder.Redirect.INHERIT);
-        runScanner(processBuilder, System.err);
+        runScanner(processBuilder, log);
     }
 
     /**
@@ -169,7 +180,14 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
         scannerArguments.add("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES);
-        scannerArguments.add("-D" + (ballerinaPlugin ? SARIF_REPORT_PATH : SONAR_SARIF_REPORT_PATHS) + "=" + report);
+        if (ballerinaPlugin) {
+            scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
+        } else {
+            // The argument overrides the properties file, so the reports of other tools listed there are kept
+            String otherReports = projectProperties().getProperty(SONAR_SARIF_REPORT_PATHS, "").trim();
+            scannerArguments.add("-D" + SONAR_SARIF_REPORT_PATHS + "="
+                    + (otherReports.isEmpty() ? report : otherReports + "," + report));
+        }
         String sonarProjectPropertiesPath = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
         if (sonarProjectPropertiesPath != null) {
             scannerArguments.add("-Dproject.settings=" + sonarProjectPropertiesPath);
@@ -271,8 +289,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
 
     /**
      * Returns the URL of the server, looked up only where SonarScanner looks for it, so that the server asked is the
-     * one SonarScanner reports to: the {@code SONAR_HOST_URL} environment variable and the properties file, or else
-     * the URL SonarScanner defaults to. The platform arguments are not read, since SonarScanner does not get them.
+     * one SonarScanner reports to: the {@code SONAR_HOST_URL} environment variable, the properties file and the
+     * {@code conf/sonar-scanner.properties} file of the SonarScanner installation, or else the URL SonarScanner
+     * defaults to. The platform arguments are not read, since SonarScanner does not get them.
      */
     String hostUrl() {
         String hostUrl = setting(HOST_URL, HOST_URL_ENV).orElse(DEFAULT_HOST_URL);
@@ -284,9 +303,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     }
 
     private Optional<String> setting(String property, String environmentVariable) {
-        Properties properties = projectProperties();
         return Stream.of(environmentVariable == null ? null : environment.get(environmentVariable),
-                        properties.getProperty(property))
+                        projectProperties().getProperty(property), scannerProperties().getProperty(property))
                 .filter(value -> value != null && !value.isBlank())
                 .map(String::trim)
                 .findFirst();
@@ -298,7 +316,67 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
      */
     private Properties projectProperties() {
         String path = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
-        Path propertiesFile = projectDir.resolve(path != null ? path : DEFAULT_PROPERTIES_FILE);
+        return loadProperties(projectDir.resolve(path != null ? path : DEFAULT_PROPERTIES_FILE));
+    }
+
+    /**
+     * Reads the {@code conf/sonar-scanner.properties} file of the SonarScanner installation that runs: the one the
+     * scanner command names, or else the first on the {@code PATH}, with links resolved.
+     */
+    private Properties scannerProperties() {
+        return scannerExecutable()
+                .map(Path::getParent)
+                .map(Path::getParent)
+                .map(home -> loadProperties(home.resolve(SCANNER_PROPERTIES_FILE)))
+                .orElseGet(Properties::new);
+    }
+
+    private Optional<Path> scannerExecutable() {
+        Path scannerPath;
+        try {
+            scannerPath = Path.of(scanner);
+        } catch (InvalidPathException ex) {
+            return Optional.empty();
+        }
+        List<Path> candidates = new ArrayList<>();
+        if (scannerPath.getParent() != null) {
+            candidates.add(projectDir.resolve(scannerPath));
+        } else {
+            List<String> extensions = windows ? List.of(".bat", ".cmd", "") : List.of("");
+            for (String directory : pathEnvironment().split(File.pathSeparator)) {
+                if (directory.isBlank()) {
+                    continue;
+                }
+                try {
+                    Path dir = Path.of(directory.trim());
+                    extensions.forEach(extension -> candidates.add(dir.resolve(scanner + extension)));
+                } catch (InvalidPathException ex) {
+                    // A PATH entry that is not a path cannot hold the scanner
+                }
+            }
+        }
+        for (Path candidate : candidates) {
+            if (Files.isRegularFile(candidate)) {
+                try {
+                    return Optional.of(candidate.toRealPath());
+                } catch (IOException ex) {
+                    return Optional.empty();
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    // Windows names the variable Path, and the copied environment no longer ignores the case of names
+    private String pathEnvironment() {
+        return environment.entrySet().stream()
+                .filter(entry -> entry.getKey().equalsIgnoreCase(PATH_ENV))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse("");
+    }
+
+    private static Properties loadProperties(Path propertiesFile) {
         Properties properties = new Properties();
         if (Files.isRegularFile(propertiesFile)) {
             try (Reader reader = Files.newBufferedReader(propertiesFile, StandardCharsets.UTF_8)) {

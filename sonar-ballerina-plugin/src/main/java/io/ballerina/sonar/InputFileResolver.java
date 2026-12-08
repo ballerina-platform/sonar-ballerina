@@ -122,8 +122,11 @@ final class InputFileResolver {
         return String.join("/", segments);
     }
 
-    // The scan tool writes paths as they are, so a URI that does not parse is taken as a plain path
+    // bal scan writes paths as they are, so only a URI with a percent escape, as the platform plugin writes, is decoded
     private static String decode(String uri) {
+        if (uri.indexOf('%') < 0) {
+            return uri;
+        }
         try {
             String path = new URI(uri).getPath();
             return path == null ? uri : path;

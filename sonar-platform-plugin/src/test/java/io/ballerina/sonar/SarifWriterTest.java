@@ -54,6 +54,9 @@ public class SarifWriterTest {
         Assert.assertEquals(externalRule.getAsJsonObject("properties").get("ruleKind").getAsString(), "BUG");
         Assert.assertEquals(externalRule.getAsJsonObject("defaultConfiguration").get("level").getAsString(),
                 "error");
+        // Rules without a severity stay MAJOR, as reports before 0.4.1 had them, whatever their level
+        Assert.assertEquals(coreRule.getAsJsonObject("properties").get("severity").getAsString(), "MAJOR");
+        Assert.assertEquals(externalRule.getAsJsonObject("properties").get("severity").getAsString(), "MAJOR");
 
         JsonArray results = run.getAsJsonArray("results");
         Assert.assertEquals(results.size(), 3);

@@ -49,9 +49,10 @@ class SonarServer {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
+    // Redirects are not followed, since JDK 17 and 21 send the Authorization header on to another host
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(CONNECT_TIMEOUT)
-            .followRedirects(HttpClient.Redirect.NORMAL)
+            .followRedirects(HttpClient.Redirect.NEVER)
             .proxy(ProxySelector.getDefault())
             .build();
 
@@ -71,6 +72,11 @@ class SonarServer {
             host = new URI(hostUrl);
         } catch (URISyntaxException ex) {
             throw failure(hostUrl, "sonar.host.url " + hostUrl + " is not a valid URL");
+        }
+        String scheme = host.getScheme();
+        if (scheme == null || host.getHost() == null
+                || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
+            throw failure(hostUrl, "sonar.host.url " + hostUrl + " must start with http:// or https://");
         }
         if (isSonarCloud(host)) {
             return false;
@@ -95,8 +101,13 @@ class SonarServer {
         }
         int status = response.statusCode();
         if (status == 401 || status == 403) {
-            throw failure(hostUrl, languagesUri + " answered HTTP " + status + "; check sonar.token, or "
-                    + "SONAR_TOKEN, and that its user can browse the project");
+            throw failure(hostUrl, languagesUri + " answered HTTP " + status + "; the server requires "
+                    + "authentication, so set a valid sonar.token, or SONAR_TOKEN");
+        }
+        if (status >= 300 && status < 400) {
+            String location = response.headers().firstValue("Location").orElse("an unknown location");
+            throw failure(hostUrl, languagesUri + " redirected to " + location + "; set sonar.host.url to the "
+                    + "URL of the server itself");
         }
         if (status != 200) {
             throw failure(hostUrl, languagesUri + " answered HTTP " + status);

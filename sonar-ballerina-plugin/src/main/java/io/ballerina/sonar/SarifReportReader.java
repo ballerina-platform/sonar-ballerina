@@ -40,6 +40,7 @@ import static io.ballerina.sonar.Constants.BUG;
 import static io.ballerina.sonar.Constants.BUILT_IN;
 import static io.ballerina.sonar.Constants.EXTERNAL;
 import static io.ballerina.sonar.Constants.ISSUE_RULE_KIND;
+import static io.ballerina.sonar.Constants.ISSUE_SEVERITY;
 import static io.ballerina.sonar.Constants.ISSUE_SOURCE;
 import static io.ballerina.sonar.Constants.VULNERABILITY;
 import static io.ballerina.sonar.JsonFields.array;
@@ -146,7 +147,10 @@ final class SarifReportReader {
         if (parentId == null) {
             return Optional.empty();
         }
-        return resolveBaseId(originalUriBaseIds, parentId, visited).map(parent -> parent.resolve(base));
+        // An opaque parent, such as urn:x, resolves nothing and gives back the relative base
+        return resolveBaseId(originalUriBaseIds, parentId, visited)
+                .map(parent -> parent.resolve(base))
+                .filter(URI::isAbsolute);
     }
 
     private static Optional<ReportedIssue> readResult(JsonObject result, JsonArray rules,
@@ -156,10 +160,7 @@ final class SarifReportReader {
             return Optional.empty();
         }
         JsonObject rule = rule(result, rules, rulesById);
-        String ruleId = string(result, "ruleId");
-        if (ruleId == null && rule != null) {
-            ruleId = string(rule, "id");
-        }
+        String ruleId = firstNonBlank(string(result, "ruleId"), string(rule, "id"));
         if (ruleId == null) {
             resolver.skip("it has no rule ID");
             return Optional.empty();
@@ -183,14 +184,15 @@ final class SarifReportReader {
 
         JsonObject properties = object(rule, "properties");
         String shortDescription = text(rule, "shortDescription");
-        String message = firstNonNull(text(result, "message"), shortDescription, ruleId);
-        String ruleName = firstNonNull(string(properties, RULE_NAME), shortDescription, ruleId);
-        String description = firstNonNull(text(rule, "fullDescription"), shortDescription, message);
-        String level = firstNonNull(string(result, "level"),
+        String message = firstNonBlank(text(result, "message"), shortDescription, ruleId);
+        String ruleName = firstNonBlank(string(properties, RULE_NAME), shortDescription, ruleId);
+        String description = firstNonBlank(text(rule, "fullDescription"), shortDescription, message);
+        String level = firstNonBlank(string(result, "level"),
                 string(object(rule, "defaultConfiguration"), "level"), "warning");
+        Severity severity = sonarSeverity(string(properties, ISSUE_SEVERITY)).orElseGet(() -> severity(level));
         return Optional.of(new ReportedIssue(ruleId, inputFile.get(), region.get(), message,
                 origin(string(properties, ISSUE_SOURCE)), ruleType(string(properties, ISSUE_RULE_KIND)),
-                severity(level), ruleName, Html.ruleDescription(description, string(rule, "helpUri"))));
+                severity, ruleName, Html.ruleDescription(description, string(rule, "helpUri"))));
     }
 
     // A suppression without a status is accepted; one that is rejected or under review does not suppress
@@ -218,7 +220,7 @@ final class SarifReportReader {
             return rules.get(ruleIndex).getAsJsonObject();
         }
         String ruleId = string(result, "ruleId");
-        return ruleId == null ? null : rulesById.get(ruleId);
+        return ruleId == null || ruleId.isBlank() ? null : rulesById.get(ruleId);
     }
 
     private static JsonObject physicalLocation(JsonObject result) {
@@ -268,6 +270,18 @@ final class SarifReportReader {
         return RuleType.CODE_SMELL;
     }
 
+    // The severity that the platform plugin writes; other SARIF reports do not have it
+    private static Optional<Severity> sonarSeverity(String severity) {
+        if (severity == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Severity.valueOf(severity.trim()));
+        } catch (IllegalArgumentException ex) {
+            return Optional.empty();
+        }
+    }
+
     private static Severity severity(String level) {
         return switch (level) {
             case "error" -> Severity.CRITICAL;
@@ -277,10 +291,9 @@ final class SarifReportReader {
         };
     }
 
-    @SafeVarargs
-    private static <T> T firstNonNull(T... values) {
-        for (T value : values) {
-            if (value != null) {
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
                 return value;
             }
         }

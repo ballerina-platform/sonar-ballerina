@@ -50,6 +50,7 @@ public final class Constants {
     static final String ISSUE_SOURCE = "source";
     static final String ISSUE_RULE_ID = "ruleID";
     static final String ISSUE_RULE_KIND = "ruleKind";
+    static final String ISSUE_SEVERITY = "severity";
     static final String ISSUE_MESSAGE = "message";
     static final String ISSUE_START_LINE = "startLine";
     static final String ISSUE_START_LINE_OFFSET = "startLineOffset";

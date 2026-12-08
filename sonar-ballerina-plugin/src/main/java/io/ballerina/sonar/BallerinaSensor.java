@@ -44,8 +44,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
 import static io.ballerina.sonar.Constants.ANALYSIS_RESULTS_FILE_PATH;
 import static io.ballerina.sonar.Constants.GENERIC_SARIF_REPORT_PATHS;
@@ -62,6 +64,8 @@ import static io.ballerina.sonar.Constants.SARIF_REPORT_PATH;
 class BallerinaSensor implements Sensor {
     static final String EXTERNAL_ENGINE_ID = "ballerina_external_analyzer";
     private static final long EXTERNAL_REMEDIATION_MINUTES = 10L;
+    private static final String CORE_RULE_PREFIX = "ballerina:";
+    private static final Set<String> BALLERINA_ORGS = Set.of("ballerina", "ballerinai", "ballerinax");
     private final Logger logger = LoggerFactory.getLogger(BallerinaSensor.class);
     private final BallerinaLanguage language;
     private final Set<String> bundledRuleKeys;
@@ -72,8 +76,8 @@ class BallerinaSensor implements Sensor {
     }
 
     /**
-     * Creates a sensor that knows the given rules of the {@code ballerina} repository, in addition to the active
-     * rules of the quality profile.
+     * Creates a sensor that knows the given rules of the {@code ballerina} repository, which only tell apart, in the
+     * log, an inactive rule that the plugin ships from one that the server may not have.
      *
      * @param language        the Ballerina language
      * @param bundledRuleKeys the keys of the rules bundled with the plugin
@@ -113,10 +117,12 @@ class BallerinaSensor implements Sensor {
             throw new IllegalStateException("The Ballerina report " + reportPath + " is neither a SARIF 2.1 report "
                     + "nor a JSON array of issues; give the SARIF report that bal scan --report=sarif saves");
         }
+        InactiveRules inactiveRules = new InactiveRules();
         for (ReportedIssue issue : issues) {
-            report(context, issue, resolver);
+            report(context, issue, resolver, inactiveRules);
         }
         resolver.logSkipped(logger);
+        inactiveRules.log(logger);
     }
 
     /**
@@ -133,10 +139,10 @@ class BallerinaSensor implements Sensor {
                     GENERIC_SARIF_REPORT_PATHS);
             return Optional.empty();
         }
+        // Reporting no issues would close every open issue and pass the quality gate, so the analysis fails
         if (path.isEmpty()) {
-            logger.error("No Ballerina report was given, so no Ballerina issues are reported; set {} to the SARIF "
-                    + "report of bal scan, or run bal scan --platforms=sonarqube", SARIF_REPORT_PATH);
-            return Optional.empty();
+            throw new IllegalStateException("No Ballerina report was given; run bal scan --platforms=sonarqube, "
+                    + "which runs sonar-scanner with the report, instead of running sonar-scanner directly");
         }
         try {
             return Optional.of(resolve(context, path.get()));
@@ -177,15 +183,19 @@ class BallerinaSensor implements Sensor {
         }
     }
 
-    private void report(SensorContext context, ReportedIssue issue, InputFileResolver resolver) {
+    private void report(SensorContext context, ReportedIssue issue, InputFileResolver resolver,
+                        InactiveRules inactiveRules) {
         RuleKey ruleKey = RuleKey.of(RULE_REPOSITORY_KEY, issue.ruleId());
         boolean builtIn = switch (issue.origin()) {
             case BUILT_IN -> true;
             case EXTERNAL -> false;
-            // A rule the server does not have would be dropped silently, so it is reported as an external issue
-            case UNKNOWN -> context.activeRules().find(ruleKey) != null
-                    || bundledRuleKeys.contains(issue.ruleId());
+            case UNKNOWN -> isBallerinaRule(issue.ruleId());
         };
+        // SonarQube drops the issue of an inactive rule without a word, so it is skipped here and logged
+        if (builtIn && context.activeRules().find(ruleKey) == null) {
+            inactiveRules.add(issue.ruleId(), bundledRuleKeys.contains(issue.ruleId()));
+            return;
+        }
         try {
             if (builtIn) {
                 NewIssue newIssue = context.newIssue().forRule(ruleKey);
@@ -196,6 +206,52 @@ class BallerinaSensor implements Sensor {
         } catch (IllegalArgumentException ex) {
             // Thrown by selectLine for a line the file does not have
             resolver.skip("its line is outside its file");
+        }
+    }
+
+    /**
+     * Returns whether a rule is a rule of the {@code ballerina} repository, as the scan tool decides the source of an
+     * issue: a core rule {@code ballerina:<n>}, or a rule of an analyzer of the {@code ballerina}, {@code ballerinai}
+     * or {@code ballerinax} organization, {@code <org>/<name>:<n>}.
+     *
+     * @param ruleId the ID of the rule
+     * @return whether the rule is a rule of the {@code ballerina} repository
+     */
+    static boolean isBallerinaRule(String ruleId) {
+        int slash = ruleId.indexOf('/');
+        if (slash < 0) {
+            return ruleId.startsWith(CORE_RULE_PREFIX);
+        }
+        return BALLERINA_ORGS.contains(ruleId.substring(0, slash));
+    }
+
+    /**
+     * Counts the issues skipped because their rule is not active, split by whether the plugin ships the rule: one it
+     * ships is most likely deactivated in the quality profile, and one it does not may be missing from the server.
+     */
+    private static final class InactiveRules {
+        private final Map<String, Integer> shipped = new TreeMap<>();
+        private final Map<String, Integer> notShipped = new TreeMap<>();
+
+        void add(String ruleId, boolean bundled) {
+            (bundled ? shipped : notShipped).merge(ruleId, 1, Integer::sum);
+        }
+
+        void log(Logger logger) {
+            if (!shipped.isEmpty()) {
+                logger.info("Skipped {} Ballerina issues of rules that the quality profile does not activate: {}",
+                        total(shipped), shipped);
+            }
+            if (!notShipped.isEmpty()) {
+                logger.warn("Skipped {} Ballerina issues of rules that are not active and that this version of the "
+                        + "Ballerina plugin does not ship: {}. The server may not have these rules; update the "
+                        + "Ballerina plugin on the server, or activate them in the quality profile",
+                        total(notShipped), notShipped);
+            }
+        }
+
+        private static int total(Map<String, Integer> counts) {
+            return counts.values().stream().mapToInt(Integer::intValue).sum();
         }
     }
 

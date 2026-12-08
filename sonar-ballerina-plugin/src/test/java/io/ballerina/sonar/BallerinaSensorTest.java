@@ -19,12 +19,15 @@ package io.ballerina.sonar;
 
 import com.sonarsource.scanner.engine.sensor.test.fixtures.SensorContextTester;
 import org.sonar.api.batch.fs.TextRange;
+import org.sonar.api.batch.rule.ActiveRule;
+import org.sonar.api.batch.rule.ActiveRules;
 import org.sonar.api.batch.rule.Severity;
 import org.sonar.api.batch.sensor.issue.ExternalIssue;
 import org.sonar.api.batch.sensor.issue.Issue;
 import org.sonar.api.batch.sensor.issue.IssueLocation;
 import org.sonar.api.batch.sensor.rule.AdHocRule;
 import org.sonar.api.issue.impact.SoftwareQuality;
+import org.sonar.api.rule.RuleKey;
 import org.sonar.api.rules.RuleType;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
@@ -36,11 +39,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -74,7 +80,8 @@ public class BallerinaSensorTest extends AbstractSensorTest {
                 .replace("__file_path__", projectDir.resolve("main.bal").toAbsolutePath().toString()
                         .replace("\\", "\\\\"));
         Path reportFile = Files.writeString(projectDir.resolve(LEGACY_REPORT), report, StandardCharsets.UTF_8);
-        SensorContextTester context = context(projectDir);
+        SensorContextTester context = context(projectDir, "ballerina-1",
+                "ballerina-example_module_static_code_analyzer-1", "ballerinax-example_module_static_code_analyzer-1");
         context.settings().setProperty("analyzedResultsPath", reportFile.toString());
 
         sensor().execute(context);
@@ -218,9 +225,9 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         assertIssue(issues.get(1), "ballerina:ballerina:1", "Cycle", 21, 17, 21, 39);
     }
 
-    @Test(description = "Test that a rule of the bal scan report without a source is reported against the "
-            + "ballerina repository only when the repository has it")
-    void testSarifReportOfScanTool() throws IOException {
+    @Test(description = "Test that a rule of a report without a source is classified by its ID as the scan tool "
+            + "classifies it, so that an inactive Ballerina rule is never reported as an external issue")
+    void testSarifReportWithoutSource() throws IOException {
         Path projectDir = project();
         Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
                 {
@@ -229,16 +236,109 @@ public class BallerinaSensorTest extends AbstractSensorTest {
                     "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
                       {"id": "ballerina:1", "shortDescription": {"text": "Avoid checkpanic"},
                        "properties": {"ruleKind": "CODE_SMELL"}},
-                      {"id": "ballerina:999", "shortDescription": {"text": "A newer rule"},
+                      {"id": "ballerina:999", "shortDescription": {"text": "A deactivated rule"},
+                       "properties": {"ruleKind": "CODE_SMELL"}},
+                      {"id": "ballerinax/example:1", "shortDescription": {"text": "An analyzer rule"},
+                       "properties": {"ruleKind": "CODE_SMELL"}},
+                      {"id": "exampleOrg/example:1", "shortDescription": {"text": "An external rule"},
                        "properties": {"ruleKind": "CODE_SMELL"}}
                     ]}},
                     "results": [
                       {"ruleId": "ballerina:1", "ruleIndex": 0, "message": {"text": "Avoid checkpanic"},
                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
                          "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]},
-                      {"ruleId": "ballerina:999", "ruleIndex": 1, "message": {"text": "A newer rule"},
+                      {"ruleId": "ballerina:999", "ruleIndex": 1, "message": {"text": "A deactivated rule"},
                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
-                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]}
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]},
+                      {"ruleId": "ballerinax/example:1", "ruleIndex": 2, "message": {"text": "An analyzer rule"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "exampleOrg/example:1", "ruleIndex": 3, "message": {"text": "An external rule"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]}
+                    ]
+                  }]
+                }
+                """, StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir, "ballerina:1", "ballerinax/example:1");
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        List<Issue> issues = context.allIssues().stream().toList();
+        Assert.assertEquals(issues.size(), 2);
+        assertIssue(issues.get(0), "ballerina:ballerina:1", "Avoid checkpanic", 21, 17, 21, 39);
+        Assert.assertEquals(issues.get(1).ruleKey().toString(), "ballerina:ballerinax/example:1");
+        List<ExternalIssue> externalIssues = context.allExternalIssues().stream().toList();
+        Assert.assertEquals(externalIssues.size(), 1);
+        Assert.assertEquals(externalIssues.get(0).ruleId(), "exampleOrg/example:1");
+    }
+
+    @Test(description = "Test that a built-in issue of a rule the quality profile does not activate is skipped, "
+            + "whether or not the plugin ships the rule, and is not reported as an external issue")
+    void testInactiveBuiltInRulesAreSkipped() throws IOException {
+        Path projectDir = project();
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "ballerina:1", "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}},
+                      {"id": "ballerina:999", "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}}
+                    ]}},
+                    "results": [
+                      {"ruleId": "ballerina:1", "ruleIndex": 0, "message": {"text": "Deactivated"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "ballerina:999", "ruleIndex": 1, "message": {"text": "Not on the server"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]}
+                    ]
+                  }]
+                }
+                """, StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir, new String[0]);
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        Assert.assertTrue(context.allIssues().isEmpty());
+        Assert.assertTrue(context.allExternalIssues().isEmpty());
+        Assert.assertTrue(context.allAdHocRules().isEmpty());
+    }
+
+    @Test(description = "Test that a rule ID is a Ballerina rule as the scan tool decides the source of an issue")
+    void testIsBallerinaRule() {
+        Assert.assertTrue(BallerinaSensor.isBallerinaRule("ballerina:1"));
+        Assert.assertTrue(BallerinaSensor.isBallerinaRule("ballerina/http:1"));
+        Assert.assertTrue(BallerinaSensor.isBallerinaRule("ballerinai/example:2"));
+        Assert.assertTrue(BallerinaSensor.isBallerinaRule("ballerinax/example:3"));
+        Assert.assertFalse(BallerinaSensor.isBallerinaRule("exampleOrg/example:1"));
+        Assert.assertFalse(BallerinaSensor.isBallerinaRule("ballerinaxyz/example:1"));
+        Assert.assertFalse(BallerinaSensor.isBallerinaRule("ballerinax:1"));
+    }
+
+    @Test(description = "Test that a blank rule ID skips the result, that a blank rule name falls back to the rule "
+            + "ID, and that the severity the platform plugin writes is preferred over the level")
+    void testSarifReportWithBlankRuleFieldsAndSeverity() throws IOException {
+        Path projectDir = project();
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "exampleOrg/example:1", "shortDescription": {"text": ""},
+                       "defaultConfiguration": {"level": "error"},
+                       "properties": {"name": " ", "ruleKind": "BUG", "source": "EXTERNAL",
+                                      "severity": "BLOCKER"}}
+                    ]}},
+                    "results": [
+                      {"ruleId": "", "message": {"text": "No rule"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "exampleOrg/example:1", "ruleIndex": 0, "message": {"text": ""},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]}
                     ]
                   }]
                 }
@@ -248,12 +348,54 @@ public class BallerinaSensorTest extends AbstractSensorTest {
 
         sensor().execute(context);
 
-        List<Issue> issues = context.allIssues().stream().toList();
-        Assert.assertEquals(issues.size(), 1);
-        assertIssue(issues.get(0), "ballerina:ballerina:1", "Avoid checkpanic", 21, 17, 21, 39);
+        Assert.assertTrue(context.allIssues().isEmpty());
+        List<AdHocRule> adHocRules = context.allAdHocRules().stream().toList();
+        Assert.assertEquals(adHocRules.size(), 1);
+        Assert.assertEquals(adHocRules.get(0).name(), "exampleOrg/example:1");
+        Assert.assertEquals(adHocRules.get(0).severity(), Severity.BLOCKER);
         List<ExternalIssue> externalIssues = context.allExternalIssues().stream().toList();
         Assert.assertEquals(externalIssues.size(), 1);
-        Assert.assertEquals(externalIssues.get(0).ruleId(), "ballerina:999");
+        Assert.assertEquals(externalIssues.get(0).primaryLocation().message(), "exampleOrg/example:1");
+    }
+
+    @Test(description = "Test that a base under an opaque URI resolves against the base directory, and that a "
+            + "plain path with '#' is not cut as a URI fragment")
+    void testSarifReportWithOpaqueBaseAndPlainPath() throws IOException {
+        Path projectDir = project();
+        Files.copy(projectDir.resolve("main.bal"), projectDir.resolve("main#1.bal"));
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "ballerina:1", "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}}
+                    ]}},
+                    "originalUriBaseIds": {
+                      "URN": {"uri": "urn:scan:root"},
+                      "CHILD": {"uri": "src/", "uriBaseId": "URN"}
+                    },
+                    "results": [
+                      {"ruleId": "ballerina:1", "message": {"text": "Opaque base"},
+                       "locations": [{"physicalLocation": {
+                         "artifactLocation": {"uri": "main.bal", "uriBaseId": "CHILD"},
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]},
+                      {"ruleId": "ballerina:1", "message": {"text": "Plain path"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main#1.bal"},
+                         "region": {"startLine": 21, "startColumn": 18, "endLine": 21, "endColumn": 40}}}]}
+                    ]
+                  }]
+                }
+                """, StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.fileSystem().add(createInputFileFromPath(projectDir, "main#1.bal"));
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        List<Issue> issues = context.allIssues().stream().toList();
+        Assert.assertEquals(issues.size(), 2);
+        assertIssue(issues.get(0), "ballerina:ballerina:1", "Opaque base", 21, 17, 21, 39);
+        assertIssue(issues.get(1), "ballerina:ballerina:1", "Plain path", 21, 17, 21, 39);
     }
 
     @Test(description = "Test that the BallerinaSensor skips a report that sonar.sarifReportPaths also imports")
@@ -270,14 +412,13 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertTrue(context.allExternalIssues().isEmpty());
     }
 
-    @Test(description = "Test that the BallerinaSensor reports nothing without a report")
-    void testWithoutReport() throws IOException {
+    @Test(description = "Test that the BallerinaSensor fails without a report, instead of reporting no issues")
+    void testFailsWithoutReport() throws IOException {
         SensorContextTester context = context(project());
 
-        sensor().execute(context);
-
-        Assert.assertTrue(context.allIssues().isEmpty());
-        Assert.assertTrue(context.allExternalIssues().isEmpty());
+        IllegalStateException e = Assert.expectThrows(IllegalStateException.class,
+                () -> sensor().execute(context));
+        Assert.assertTrue(e.getMessage().contains("run bal scan --platforms=sonarqube"), e.getMessage());
     }
 
     @Test(description = "Test that the BallerinaSensor fails on a report that is neither SARIF nor legacy")
@@ -302,8 +443,15 @@ public class BallerinaSensorTest extends AbstractSensorTest {
     }
 
     private SensorContextTester context(Path projectDir) {
+        return context(projectDir, "ballerina:1");
+    }
+
+    private SensorContextTester context(Path projectDir, String... activeRuleIds) {
         SensorContextTester context = SensorContextTester.create(projectDir);
         context.fileSystem().add(createInputFileFromPath(projectDir, "main.bal"));
+        context.setActiveRules(new TestActiveRules(Arrays.stream(activeRuleIds)
+                .map(ruleId -> RuleKey.of(Constants.RULE_REPOSITORY_KEY, ruleId))
+                .collect(Collectors.toSet())));
         return context;
     }
 
@@ -326,5 +474,69 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertEquals(textRange.start().lineOffset(), startLineOffset);
         Assert.assertEquals(textRange.end().line(), endLine);
         Assert.assertEquals(textRange.end().lineOffset(), endLineOffset);
+    }
+
+    private record TestActiveRules(Set<RuleKey> ruleKeys) implements ActiveRules {
+        @Override
+        public ActiveRule find(RuleKey ruleKey) {
+            return ruleKeys.contains(ruleKey) ? new TestActiveRule(ruleKey) : null;
+        }
+
+        @Override
+        public Collection<ActiveRule> findAll() {
+            return ruleKeys.stream().<ActiveRule>map(TestActiveRule::new).toList();
+        }
+
+        @Override
+        public Collection<ActiveRule> findByRepository(String repository) {
+            return findAll().stream().filter(rule -> rule.ruleKey().repository().equals(repository)).toList();
+        }
+
+        @Override
+        public Collection<ActiveRule> findByLanguage(String language) {
+            return findAll();
+        }
+
+        @Override
+        public ActiveRule findByInternalKey(String repository, String internalKey) {
+            return null;
+        }
+    }
+
+    private record TestActiveRule(RuleKey ruleKey) implements ActiveRule {
+        @Override
+        public String severity() {
+            return Severity.MAJOR.name();
+        }
+
+        @Override
+        public String language() {
+            return "ballerina";
+        }
+
+        @Override
+        public String param(String key) {
+            return null;
+        }
+
+        @Override
+        public Map<String, String> params() {
+            return Map.of();
+        }
+
+        @Override
+        public String internalKey() {
+            return null;
+        }
+
+        @Override
+        public String templateRuleKey() {
+            return null;
+        }
+
+        @Override
+        public String qpKey() {
+            return "ballerina-profile";
+        }
     }
 }

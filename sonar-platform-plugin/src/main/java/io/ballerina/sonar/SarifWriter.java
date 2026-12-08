@@ -142,6 +142,8 @@ final class SarifWriter {
         }
         properties.addProperty("ruleKind", rule.kind().toString());
         properties.addProperty("source", issue.source().toString());
+        // The SARIF level loses severities, such as BLOCKER, so the sensor reads the Sonar severity from here
+        properties.addProperty("severity", sonarSeverity(rule));
         ruleObject.add("properties", properties);
         return ruleObject;
     }
@@ -219,6 +221,22 @@ final class SarifWriter {
             case BUG -> "error";
             case VULNERABILITY -> "warning";
             case CODE_SMELL -> "note";
+        };
+    }
+
+    /**
+     * Returns the SonarQube severity of a rule. A rule without a severity is MAJOR, as reports before 0.4.1 had it.
+     */
+    private static String sonarSeverity(Rule rule) {
+        if (rule.severity() == null) {
+            return "MAJOR";
+        }
+        return switch (rule.severity()) {
+            case BLOCKER -> "BLOCKER";
+            case HIGH -> "CRITICAL";
+            case MEDIUM -> "MAJOR";
+            case LOW -> "MINOR";
+            case INFO -> "INFO";
         };
     }
 

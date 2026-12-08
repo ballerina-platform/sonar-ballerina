@@ -152,7 +152,7 @@ sonar.projectName=My Ballerina Project
 |---|---|---|
 | `sonar.projectKey` | Yes | The unique key of the project in SonarQube. If the project does not exist, the first analysis creates it, but only when the token's user has the Create Projects permission. |
 | `sonar.token` | Yes, unless anonymous analysis is allowed | A token to authenticate with the server. Set the `SONAR_TOKEN` environment variable instead, so that the token is not committed. |
-| `sonar.host.url` | No | The URL of the SonarQube server. Defaults to `http://localhost:9000`. The `SONAR_HOST_URL` environment variable overrides it. `bal scan` asks this server whether it has the Ballerina plugin, so set it here or in `SONAR_HOST_URL`, not in `Scan.toml`. |
+| `sonar.host.url` | No | The URL of the SonarQube server. Defaults to `http://localhost:9000`. The `SONAR_HOST_URL` environment variable overrides it. When neither is set, the `conf/sonar-scanner.properties` file of the `sonar-scanner` installation on the `PATH` is read. `bal scan` asks this server whether it has the Ballerina plugin, so set it in one of these places, not in `Scan.toml`. |
 | `sonar.projectName` | No | The name shown in SonarQube. Defaults to the project key. |
 
 When run through `bal scan`, the platform plugin sets these properties on the `sonar-scanner` command line, which
@@ -166,37 +166,44 @@ overrides any value set for them in `sonar-project.properties`:
 | `sonar.test.exclusions` | The same non-Ballerina files as `sonar.exclusions`. |
 | `sonar.projectVersion` | The `version` of the `[package]` table in `Ballerina.toml`. It is not set when `Ballerina.toml` has no version. |
 | `sonar.ballerina.sarifReportPath` | The path of the SARIF report of the issues found by `bal scan`, which the Ballerina plugin's sensor reads, when the server has the Ballerina plugin and `useSarifHandoff` is not `true`. |
-| `sonar.sarifReportPaths` | The same SARIF report, which Sonar's built-in SARIF import reads, otherwise. |
-
-When you run `sonar-scanner` directly, these properties are not set for you, so set the test directories in
-`sonar-project.properties` if you want them indexed as test code.
+| `sonar.sarifReportPaths` | The same SARIF report, which Sonar's built-in SARIF import reads, otherwise. Any reports already listed for this property in `sonar-project.properties` are kept, and this report is added after them. |
 
 The issues are saved to `sonar-handoff.sarif` in the directory `bal scan` runs in (the workspace root for a
 workspace), so add it to `.gitignore` there.
 
 ## Analyzing a Ballerina project
 
-Set the token generated in SonarQube as the `SONAR_TOKEN` environment variable, then run either of these commands from
-the project root:
+Set the token generated in SonarQube as the `SONAR_TOKEN` environment variable, then run this command from the project
+root:
 
-- `bal scan --platforms=sonarqube` analyzes the project, and runs `sonar-scanner` to upload the issues found.
-- `sonar-scanner` runs `bal scan --platform-triggered --platforms=sonarqube` to analyze the project, and uploads the
-  issues found. Use it when `sonar-scanner` already runs in your CI pipeline.
+```bash
+bal scan --platforms=sonarqube
+```
+
+It analyzes the project, and runs `sonar-scanner` to upload the issues found. Run this command instead of running
+`sonar-scanner` yourself: the Ballerina plugin's sensor does not run `bal scan`, so an analysis started by
+`sonar-scanner` alone fails, as it has no Ballerina report to read.
 
 Once the analysis is done, the issues appear in the project on the SonarQube server.
 
 ### Workspaces
 
-A workspace `Scan.toml` cannot have `[[platform]]` entries, so give each member package its own `Scan.toml` with the
-`sonarqube` entry. `bal scan` runs `sonar-scanner` once for each member, always in the directory `bal scan` runs in.
-When you run it from the workspace root, every member reads the workspace root's `sonar-project.properties` and reports
-to the same SonarQube project, so each member's analysis replaces the previous one.
+With scan tool 0.15.0 or later, a workspace reports to SonarQube as one project. Declare the `sonarqube` entry in the
+workspace `Scan.toml`, put `sonar-project.properties` in the workspace root, and run `bal scan --platforms=sonarqube`
+from the workspace root. `bal scan` scans every member, then runs `sonar-scanner` once, with the issues of all the
+members in one `sonar-handoff.sarif` in the workspace root.
 
-To report each member to its own project, run `bal scan --platforms=sonarqube` from each member's directory, with a
-`sonar-project.properties` that has its own `sonar.projectKey`. Pointing `sonarProjectPropertiesPath` at a per-member
-file while running from the workspace root is not enough: `sonar-scanner` still uses the workspace root as its base
-directory, so each project indexes the files of every member, `<member>/tests/**` is indexed as source code, and
-`sonar.projectVersion` is not set.
+A workspace scan reports only to the platforms of the workspace `Scan.toml`. A `[[platform]]` entry in a member's own
+`Scan.toml` is ignored, with a warning.
+
+To report a member to its own SonarQube project, give it its own `Scan.toml` with the `sonarqube` entry and its own
+`sonar-project.properties` with its own `sonar.projectKey`. Then run `bal scan --platforms=sonarqube` from the member's
+directory. A member that uses the workspace `Scan.toml`, through `configPath` or by having none of its own, cannot report
+on its own: that `sonarqube` entry is for the whole workspace, so `bal scan --platforms=sonarqube` fails there.
+
+Scan tools before 0.15.0 do not allow `[[platform]]` entries in a workspace `Scan.toml`. They run `sonar-scanner` once
+for each member that declares the platform, so when run from the workspace root, each member's analysis replaces the
+previous one in the same SonarQube project.
 
 ## Rule metadata
 
