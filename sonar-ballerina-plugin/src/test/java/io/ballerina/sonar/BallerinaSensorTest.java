@@ -412,6 +412,77 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertTrue(context.allExternalIssues().isEmpty());
     }
 
+    @Test(description = "Test that the BallerinaSensor reports nothing when sonar.sarifReportPaths imports a report "
+            + "of the Ballerina scan tool, as useSarifHandoff = true sets it")
+    void testNoReportWhenSonarImportsBallerinaReport() throws IOException {
+        Path projectDir = project();
+        Files.writeString(projectDir.resolve("other.sarif"), sarifOf("Semgrep"), StandardCharsets.UTF_8);
+        Files.writeString(projectDir.resolve("handoff.sarif"), sarifOf("Ballerina Scan Tool"), StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.settings().setProperty(Constants.GENERIC_SARIF_REPORT_PATHS, "other.sarif, handoff.sarif");
+
+        sensor().execute(context);
+
+        Assert.assertTrue(context.allIssues().isEmpty());
+        Assert.assertTrue(context.allExternalIssues().isEmpty());
+    }
+
+    @Test(description = "Test that the BallerinaSensor fails when sonar.sarifReportPaths lists only reports of other "
+            + "tools, instead of reporting no Ballerina issues")
+    void testFailsWhenSonarImportsOnlyOtherReports() throws IOException {
+        Path projectDir = project();
+        Files.writeString(projectDir.resolve("other.sarif"), sarifOf("Semgrep"), StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.settings().setProperty(Constants.GENERIC_SARIF_REPORT_PATHS, "other.sarif, missing.sarif");
+
+        IllegalStateException e = Assert.expectThrows(IllegalStateException.class,
+                () -> sensor().execute(context));
+        Assert.assertTrue(e.getMessage().contains("lists no report of the Ballerina scan tool"), e.getMessage());
+    }
+
+    @Test(description = "Test that a relative path is taken as it is, since bal scan does not percent-encode it, and "
+            + "that an absolute file URI, as the platform plugin writes it, is decoded")
+    void testSarifReportRelativePathIsNotDecoded() throws IOException {
+        Path projectDir = project();
+        Files.copy(projectDir.resolve("main.bal"), projectDir.resolve("main%20copy.bal"));
+        Files.copy(projectDir.resolve("main.bal"), projectDir.resolve("main copy.bal"));
+        String encodedUri = projectDir.resolve("main copy.bal").toAbsolutePath().toUri().toString();
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "ballerina:1", "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}}
+                    ]}},
+                    "results": [
+                      {"ruleId": "ballerina:1", "message": {"text": "Plain"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main%20copy.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "ballerina:1", "message": {"text": "Encoded"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "__encoded_uri__"},
+                         "region": {"startLine": 17}}}]}
+                    ]
+                  }]
+                }
+                """.replace("__encoded_uri__", encodedUri), StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.fileSystem().add(createInputFileFromPath(projectDir, "main%20copy.bal"));
+        context.fileSystem().add(createInputFileFromPath(projectDir, "main copy.bal"));
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        List<Issue> issues = context.allIssues().stream().toList();
+        Assert.assertEquals(issues.size(), 2);
+        Assert.assertEquals(issues.get(0).primaryLocation().inputComponent().key(), "moduleKey:main%20copy.bal");
+        Assert.assertEquals(issues.get(1).primaryLocation().inputComponent().key(), "moduleKey:main copy.bal");
+    }
+
+    private static String sarifOf(String toolName) {
+        return "{\"version\": \"2.1.0\", \"runs\": [{\"tool\": {\"driver\": {\"name\": \"" + toolName
+                + "\"}}, \"results\": []}]}";
+    }
+
     @Test(description = "Test that the BallerinaSensor fails without a report, instead of reporting no issues")
     void testFailsWithoutReport() throws IOException {
         SensorContextTester context = context(project());

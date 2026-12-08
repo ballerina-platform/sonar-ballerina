@@ -34,7 +34,7 @@ import org.sonar.api.rules.RuleType;
  * @param severity        the severity, used when it is reported as an external issue
  * @param ruleName        the name of the ad hoc rule, used when it is reported as an external issue
  * @param ruleDescription the HTML description of the ad hoc rule, used when it is reported as an external issue
- * @since 0.4.1
+ * @since 0.5.0
  */
 record ReportedIssue(String ruleId, InputFile inputFile, Region region, String message, Origin origin,
                      RuleType type, Severity severity, String ruleName, String ruleDescription) {

@@ -32,4 +32,7 @@ public final class Constants {
     // Read by Sonar's built-in SARIF import, which reports every result as an external issue
     static final String SONAR_SARIF_REPORT_PATHS = "sonar.sarifReportPaths";
     static final String HANDOFF_FILE = "sonar-handoff.sarif";
+    // Read by the sensor of sonar-ballerina-plugin before 0.5.0, which otherwise runs bal scan itself
+    static final String LEGACY_REPORT_PATH = "analyzedResultsPath";
+    static final String EMPTY_LEGACY_REPORT_FILE = "sonar-handoff-legacy.json";
 }

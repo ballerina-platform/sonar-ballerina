@@ -53,11 +53,12 @@ import static io.ballerina.sonar.JsonFields.text;
  * Reads the issues of a SARIF 2.1 report: the one that {@code bal scan --report=sarif} saves, or the one that the
  * platform plugin hands to SonarScanner, whose rules also say whether they are core rules or an analyzer's.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class SarifReportReader {
     private static final String SARIF_VERSION_PREFIX = "2.1";
     private static final String RULE_NAME = "name";
+    private static final String TOOL_NAME = "Ballerina Scan Tool";
 
     private SarifReportReader() {
     }
@@ -69,6 +70,26 @@ final class SarifReportReader {
         JsonObject report = content.getAsJsonObject();
         String version = string(report, "version");
         return version != null && version.startsWith(SARIF_VERSION_PREFIX) && array(report, "runs") != null;
+    }
+
+    /**
+     * Returns whether a report is a SARIF report of the Ballerina scan tool, as {@code bal scan --report=sarif} and the
+     * platform plugin write it.
+     *
+     * @param content the content of the report
+     * @return whether a run of the report names the Ballerina scan tool as its driver
+     */
+    static boolean isBallerinaScanToolReport(JsonElement content) {
+        if (!isSarif(content)) {
+            return false;
+        }
+        for (JsonElement run : array(content.getAsJsonObject(), "runs")) {
+            if (run.isJsonObject()
+                    && TOOL_NAME.equals(string(object(object(run.getAsJsonObject(), "tool"), "driver"), "name"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static List<ReportedIssue> read(JsonObject report, InputFileResolver resolver) {

@@ -136,7 +136,7 @@ useSarifHandoff = true
 | `name` | Yes | Must be `sonarqube`. |
 | `path` | Yes | The path of `sonar-platform-plugin-<version>.jar`, absolute or relative to the project root. |
 | `sonarProjectPropertiesPath` | No | The path of the properties file, passed to `sonar-scanner` as `project.settings`. A relative path is resolved against the directory `bal scan` runs in. When it is not set, `sonar-scanner` reads `sonar-project.properties` from the directory `bal scan` runs in, so run it from the project root. |
-| `useSarifHandoff` | No | `true` to hand the SARIF report of the issues to Sonar's built-in SARIF import (`sonar.sarifReportPaths`), which reports every issue as an external issue that the Ballerina quality profile does not apply to. Defaults to `false`: the issues go to the Ballerina plugin's sensor and are reported against the Ballerina rules, or, when the server does not have the plugin, as on SonarQube Cloud, go to the SARIF import with a warning. |
+| `useSarifHandoff` | No | `true` to hand the SARIF report of the issues to Sonar's built-in SARIF import (`sonar.sarifReportPaths`), which reports every issue as an external issue that the Ballerina quality profile does not apply to. Defaults to `false`: the issues go to the Ballerina plugin's sensor and are reported against the Ballerina rules, or, when the server does not have the plugin, as on SonarQube Cloud, or has a version older than 0.5.0, go to the SARIF import with a warning. |
 
 ### `sonar-project.properties`
 
@@ -152,7 +152,7 @@ sonar.projectName=My Ballerina Project
 |---|---|---|
 | `sonar.projectKey` | Yes | The unique key of the project in SonarQube. If the project does not exist, the first analysis creates it, but only when the token's user has the Create Projects permission. |
 | `sonar.token` | Yes, unless anonymous analysis is allowed | A token to authenticate with the server. Set the `SONAR_TOKEN` environment variable instead, so that the token is not committed. |
-| `sonar.host.url` | No | The URL of the SonarQube server. Defaults to `http://localhost:9000`. The `SONAR_HOST_URL` environment variable overrides it. When neither is set, the `conf/sonar-scanner.properties` file of the `sonar-scanner` installation on the `PATH` is read. `bal scan` asks this server whether it has the Ballerina plugin, so set it in one of these places, not in `Scan.toml`. |
+| `sonar.host.url` | No | The URL of the SonarQube server. Defaults to `http://localhost:9000`. It is looked up as `sonar-scanner` looks it up: the `SONAR_HOST_URL` environment variable, then the `SONAR_SCANNER_JSON_PARAMS` and `SONARQUBE_SCANNER_PARAMS` environment variables, then this file, then the `conf/sonar-scanner.properties` file of the `sonar-scanner` installation on the `PATH`. `${env.NAME}` and `${property}` placeholders are resolved. `bal scan` asks this server which version of the Ballerina plugin it has, through `/api/plugins/installed`, so set it in one of these places, not in `Scan.toml`. |
 | `sonar.projectName` | No | The name shown in SonarQube. Defaults to the project key. |
 
 When run through `bal scan`, the platform plugin sets these properties on the `sonar-scanner` command line, which
@@ -165,8 +165,9 @@ overrides any value set for them in `sonar-project.properties`:
 | `sonar.test.inclusions` | `tests/**,modules/*/tests/**`, so that the Ballerina tests are indexed as test code, not as source code. |
 | `sonar.test.exclusions` | The same non-Ballerina files as `sonar.exclusions`. |
 | `sonar.projectVersion` | The `version` of the `[package]` table in `Ballerina.toml`. It is not set when `Ballerina.toml` has no version. |
-| `sonar.ballerina.sarifReportPath` | The path of the SARIF report of the issues found by `bal scan`, which the Ballerina plugin's sensor reads, when the server has the Ballerina plugin and `useSarifHandoff` is not `true`. |
-| `sonar.sarifReportPaths` | The same SARIF report, which Sonar's built-in SARIF import reads, otherwise. Any reports already listed for this property in `sonar-project.properties` are kept, and this report is added after them. |
+| `sonar.ballerina.sarifReportPath` | The path of the SARIF report of the issues found by `bal scan`, which the Ballerina plugin's sensor reads, when the server has the Ballerina plugin 0.5.0 or later and `useSarifHandoff` is not `true`. |
+| `analyzedResultsPath` | The path of an empty legacy report, when the server has a Ballerina plugin older than 0.5.0. Its sensor reads this instead of running `bal scan` itself, and the issues go to the SARIF import. |
+| `sonar.sarifReportPaths` | The same SARIF report, which Sonar's built-in SARIF import reads, otherwise. Any reports already listed for this property, in `SONAR_SCANNER_JSON_PARAMS`, `sonar-project.properties` or the `sonar-scanner` installation's `conf/sonar-scanner.properties`, are kept, and this report is added after them. |
 
 The issues are saved to `sonar-handoff.sarif` in the directory `bal scan` runs in (the workspace root for a
 workspace), so add it to `.gitignore` there.

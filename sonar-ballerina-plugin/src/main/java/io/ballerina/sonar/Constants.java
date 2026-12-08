@@ -44,7 +44,7 @@ public final class Constants {
     static final String SARIF_REPORT_PATH = "sonar.ballerina.sarifReportPath";
     // Sonar's built-in SARIF import, which reports every result as an external issue
     static final String GENERIC_SARIF_REPORT_PATHS = "sonar.sarifReportPaths";
-    // The legacy JSON results file, which platform plugins before 0.4.1 pass
+    // The legacy JSON results file, which platform plugins before 0.5.0 pass
     static final String ANALYSIS_RESULTS_FILE_PATH = "analyzedResultsPath";
     static final String ISSUE_FILE_PATH = "filePath";
     static final String ISSUE_SOURCE = "source";

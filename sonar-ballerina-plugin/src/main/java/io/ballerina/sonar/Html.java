@@ -21,7 +21,7 @@ package io.ballerina.sonar;
 /**
  * Builds the HTML description of an ad hoc rule, which SonarQube shows as is, from the plain text of a report.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class Html {
 

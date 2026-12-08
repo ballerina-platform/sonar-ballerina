@@ -26,7 +26,7 @@ import com.google.gson.JsonObject;
  * Reads the fields of a report, returning null for a field that is missing or of the wrong type, so that a
  * malformed result is skipped instead of failing the analysis.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class JsonFields {
 

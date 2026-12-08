@@ -24,6 +24,7 @@ import com.google.gson.JsonParser;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -54,7 +55,7 @@ public class SarifWriterTest {
         Assert.assertEquals(externalRule.getAsJsonObject("properties").get("ruleKind").getAsString(), "BUG");
         Assert.assertEquals(externalRule.getAsJsonObject("defaultConfiguration").get("level").getAsString(),
                 "error");
-        // Rules without a severity stay MAJOR, as reports before 0.4.1 had them, whatever their level
+        // Rules without a severity stay MAJOR, as reports before 0.5.0 had them, whatever their level
         Assert.assertEquals(coreRule.getAsJsonObject("properties").get("severity").getAsString(), "MAJOR");
         Assert.assertEquals(externalRule.getAsJsonObject("properties").get("severity").getAsString(), "MAJOR");
 
@@ -65,19 +66,20 @@ public class SarifWriterTest {
     }
 
     @Test
-    public void testWritesOneBasedRegionRelativeToSrcRoot() {
-        JsonObject run = run(List.of(TestIssues.entry("ballerina:1", "Avoid checkpanic",
-                ROOT.resolve("modules").resolve("my mod").resolve("main.bal"))));
+    public void testWritesOneBasedRegionAndAbsoluteEncodedUri() {
+        Path main = ROOT.resolve("modules").resolve("my mod").resolve("main.bal");
+        JsonObject run = run(List.of(TestIssues.entry("ballerina:1", "Avoid checkpanic", main)));
 
-        Assert.assertEquals(run.getAsJsonObject("originalUriBaseIds").getAsJsonObject(SarifWriter.SRCROOT)
-                .get("uri").getAsString(), ROOT.toUri().toString().replaceAll("/?$", "/"));
+        Assert.assertFalse(run.has("originalUriBaseIds"));
         JsonObject result = run.getAsJsonArray("results").get(0).getAsJsonObject();
         Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(), "Avoid checkpanic");
         JsonObject physicalLocation = result.getAsJsonArray("locations").get(0).getAsJsonObject()
                 .getAsJsonObject("physicalLocation");
         JsonObject artifactLocation = physicalLocation.getAsJsonObject("artifactLocation");
-        Assert.assertEquals(artifactLocation.get("uri").getAsString(), "modules/my%20mod/main.bal");
-        Assert.assertEquals(artifactLocation.get("uriBaseId").getAsString(), SarifWriter.SRCROOT);
+        String uri = artifactLocation.get("uri").getAsString();
+        Assert.assertTrue(uri.startsWith("file:") && uri.endsWith("/modules/my%20mod/main.bal"), uri);
+        Assert.assertEquals(Path.of(URI.create(uri)), main.toAbsolutePath().normalize());
+        Assert.assertFalse(artifactLocation.has("uriBaseId"));
         JsonObject region = physicalLocation.getAsJsonObject("region");
         Assert.assertEquals(region.get("startLine").getAsInt(), 21);
         Assert.assertEquals(region.get("startColumn").getAsInt(), 18);

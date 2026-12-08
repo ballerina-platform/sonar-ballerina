@@ -24,7 +24,6 @@ import org.sonar.api.batch.fs.FileSystem;
 import org.sonar.api.batch.fs.InputFile;
 
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -39,7 +38,7 @@ import java.util.Optional;
  * Finds the Ballerina files that a report names, and counts the results that are skipped, so that each kind of
  * problem is logged once instead of failing the analysis.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class InputFileResolver {
     private final FileSystem fileSystem;
@@ -57,8 +56,9 @@ final class InputFileResolver {
     }
 
     /**
-     * Finds the file of a SARIF artifact location: an absolute {@code file:} URI, a URI relative to a base in the
-     * run's {@code originalUriBaseIds}, or a URI relative to the base directory of the analysis.
+     * Finds the file of a SARIF artifact location: an absolute {@code file:} URI, which is decoded, or a path relative
+     * to a base in the run's {@code originalUriBaseIds} or to the base directory of the analysis. {@code bal scan}
+     * writes a relative path as it is, without percent-encoding, so it is not decoded.
      *
      * @param uri       the {@code uri} of the artifact location
      * @param uriBaseId the {@code uriBaseId} of the artifact location, or null
@@ -74,7 +74,7 @@ final class InputFileResolver {
                 URI base = uriBaseId == null ? null : baseIds.get(uriBaseId);
                 // A base ID that the run does not map, such as %SRCROOT% from another tool, means the base directory
                 Path root = base == null ? baseDir : Path.of(base);
-                path = root.resolve(decode(uri));
+                path = root.resolve(uri);
             }
         } catch (IllegalArgumentException | FileSystemNotFoundException ex) {
             skip("its file URI is not a valid path");
@@ -120,19 +120,6 @@ final class InputFileResolver {
         List<String> segments = new ArrayList<>();
         path.forEach(segment -> segments.add(segment.toString()));
         return String.join("/", segments);
-    }
-
-    // bal scan writes paths as they are, so only a URI with a percent escape, as the platform plugin writes, is decoded
-    private static String decode(String uri) {
-        if (uri.indexOf('%') < 0) {
-            return uri;
-        }
-        try {
-            String path = new URI(uri).getPath();
-            return path == null ? uri : path;
-        } catch (URISyntaxException ex) {
-            return uri;
-        }
     }
 
     /**

@@ -45,10 +45,10 @@ import static io.ballerina.sonar.JsonFields.integer;
 import static io.ballerina.sonar.JsonFields.string;
 
 /**
- * Reads the issues of the JSON array that platform plugins before 0.4.1 write to
+ * Reads the issues of the JSON array that platform plugins before 0.5.0 write to
  * {@code ballerina-static-code-analysis-results.json}, with 0-based lines and absolute file paths.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class LegacyReportReader {
 

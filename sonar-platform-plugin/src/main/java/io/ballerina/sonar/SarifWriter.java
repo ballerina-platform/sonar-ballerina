@@ -27,9 +27,6 @@ import io.ballerina.scan.Source;
 import io.ballerina.scan.internal.IssueImpl;
 import io.ballerina.tools.text.LineRange;
 
-import java.net.URI;
-import java.net.URISyntaxException;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -38,13 +35,12 @@ import java.util.Map;
 
 /**
  * Writes the issues of a scan as the SARIF 2.1 report that SonarScanner imports. Each rule says whether it is a core
- * rule or an analyzer's, and the file of each result is relative to {@code %SRCROOT%}, which the run maps to the
- * project directory.
+ * rule or an analyzer's. The file of each result is an absolute {@code file:} URI, since Sonar's SARIF import takes a
+ * relative URI as a plain path and would not decode it.
  *
- * @since 0.4.1
+ * @since 0.5.0
  */
 final class SarifWriter {
-    static final String SRCROOT = "%SRCROOT%";
     private static final String SARIF_VERSION = "2.1.0";
     private static final String SARIF_SCHEMA = "https://www.schemastore.org/schemas/json/sarif-2.1.0.json";
     private static final String TOOL_NAME = "Ballerina Scan Tool";
@@ -79,7 +75,7 @@ final class SarifWriter {
      * Returns the SARIF report of the given issues.
      *
      * @param issues the issues
-     * @param root   the project directory, which {@code %SRCROOT%} stands for
+     * @param root   the project directory, which relative file paths are resolved against
      * @return the report, as JSON
      */
     static String write(List<Entry> issues, Path root) {
@@ -103,14 +99,8 @@ final class SarifWriter {
         driver.add("rules", rules);
         JsonObject tool = new JsonObject();
         tool.add("driver", driver);
-        JsonObject srcRoot = new JsonObject();
-        String rootUri = normalizedRoot.toUri().toString();
-        srcRoot.addProperty("uri", rootUri.endsWith("/") ? rootUri : rootUri + "/");
-        JsonObject originalUriBaseIds = new JsonObject();
-        originalUriBaseIds.add(SRCROOT, srcRoot);
         JsonObject run = new JsonObject();
         run.add("tool", tool);
-        run.add("originalUriBaseIds", originalUriBaseIds);
         run.add("results", results);
         JsonArray runs = new JsonArray();
         runs.add(run);
@@ -158,13 +148,7 @@ final class SarifWriter {
         result.add("message", text(rule.name()));
 
         JsonObject artifactLocation = new JsonObject();
-        String relativePath = relativePath(issue.filePath(), root);
-        if (relativePath != null) {
-            artifactLocation.addProperty("uri", relativePath);
-            artifactLocation.addProperty("uriBaseId", SRCROOT);
-        } else {
-            artifactLocation.addProperty("uri", Path.of(issue.filePath()).toAbsolutePath().toUri().toString());
-        }
+        artifactLocation.addProperty("uri", root.resolve(issue.filePath()).normalize().toUri().toString());
         LineRange lineRange = issue.lineRange();
         JsonObject region = new JsonObject();
         region.addProperty("startLine", lineRange.startLine().line() + 1);
@@ -180,28 +164,6 @@ final class SarifWriter {
         locations.add(location);
         result.add("locations", locations);
         return result;
-    }
-
-    /**
-     * Returns the URI of a file relative to the root, or null when the file is outside it.
-     */
-    static String relativePath(String filePath, Path root) {
-        Path path;
-        try {
-            path = Path.of(filePath).toAbsolutePath().normalize();
-        } catch (InvalidPathException ex) {
-            return null;
-        }
-        if (!path.startsWith(root) || path.equals(root)) {
-            return null;
-        }
-        List<String> segments = new ArrayList<>();
-        root.relativize(path).forEach(segment -> segments.add(segment.toString()));
-        try {
-            return new URI(null, null, String.join("/", segments), null).getRawPath();
-        } catch (URISyntaxException ex) {
-            return null;
-        }
     }
 
     /**
@@ -225,7 +187,7 @@ final class SarifWriter {
     }
 
     /**
-     * Returns the SonarQube severity of a rule. A rule without a severity is MAJOR, as reports before 0.4.1 had it.
+     * Returns the SonarQube severity of a rule. A rule without a severity is MAJOR, as reports before 0.5.0 had it.
      */
     private static String sonarSeverity(Rule rule) {
         if (rule.severity() == null) {

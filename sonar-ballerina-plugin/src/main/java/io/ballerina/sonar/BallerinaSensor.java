@@ -37,6 +37,7 @@ import org.sonar.api.issue.impact.SoftwareQuality;
 import org.sonar.api.rule.RuleKey;
 
 import java.io.IOException;
+import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -56,7 +57,7 @@ import static io.ballerina.sonar.Constants.SARIF_REPORT_PATH;
 
 /**
  * Reports the issues that {@code bal scan} found, read from its SARIF report, or from the legacy JSON results file of
- * platform plugins before 0.4.1. A rule of the {@code ballerina} repository is reported against it, so that the
+ * platform plugins before 0.5.0. A rule of the {@code ballerina} repository is reported against it, so that the
  * quality profile applies, and any other rule as an external issue of an ad hoc rule.
  *
  * @since 0.1.0
@@ -134,21 +135,36 @@ class BallerinaSensor implements Sensor {
                 .or(() -> context.config().get(ANALYSIS_RESULTS_FILE_PATH))
                 .map(String::trim)
                 .filter(value -> !value.isEmpty());
-        if (path.isEmpty() && context.config().hasKey(GENERIC_SARIF_REPORT_PATHS)) {
+        if (path.isEmpty() && importsBallerinaReport(context)) {
             logger.info("No Ballerina report was given; {} imports the Ballerina issues as external issues",
                     GENERIC_SARIF_REPORT_PATHS);
             return Optional.empty();
         }
         // Reporting no issues would close every open issue and pass the quality gate, so the analysis fails
         if (path.isEmpty()) {
-            throw new IllegalStateException("No Ballerina report was given; run bal scan --platforms=sonarqube, "
-                    + "which runs sonar-scanner with the report, instead of running sonar-scanner directly");
+            throw new IllegalStateException("No Ballerina report was given, and " + GENERIC_SARIF_REPORT_PATHS
+                    + " lists no report of the Ballerina scan tool; run bal scan --platforms=sonarqube, which runs "
+                    + "sonar-scanner with the report, instead of running sonar-scanner directly");
         }
         try {
             return Optional.of(resolve(context, path.get()));
         } catch (InvalidPathException ex) {
             throw new IllegalStateException("The Ballerina report path " + path.get() + " is not a valid path", ex);
         }
+    }
+
+    // Only a report of the Ballerina scan tool hands the Ballerina issues to Sonar's import, not another tool's
+    private static boolean importsBallerinaReport(SensorContext context) {
+        return Arrays.stream(context.config().getStringArray(GENERIC_SARIF_REPORT_PATHS))
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .anyMatch(value -> {
+                    try (Reader reader = Files.newBufferedReader(resolve(context, value), StandardCharsets.UTF_8)) {
+                        return SarifReportReader.isBallerinaScanToolReport(JsonParser.parseReader(reader));
+                    } catch (IOException | InvalidPathException | JsonParseException ex) {
+                        return false;
+                    }
+                });
     }
 
     private boolean isImportedBySonar(SensorContext context, Path reportPath) {
