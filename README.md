@@ -220,7 +220,7 @@ When the SonarQube server starts, the plugin uses the first of these sources tha
 A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
 
 > [!NOTE]
-> The Ballerina Central rule-info API is not available yet, so this version of the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files in the SonarQube format of earlier plugin versions are rejected.
+> The pre-releases of 1.0.0 call the rule-info API of the development instance of Ballerina Central, `https://api.dev-central.ballerina.io/2.0/docs/scan/rule-info/v1`, so allow that host through a corporate network. Until the API is deployed there, the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files of another schema version, or in the SonarQube format of earlier plugin versions, are rejected.
 
 ### Rule versions
 

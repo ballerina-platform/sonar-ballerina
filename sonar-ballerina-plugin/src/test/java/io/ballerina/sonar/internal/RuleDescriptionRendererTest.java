@@ -75,7 +75,7 @@ public class RuleDescriptionRendererTest {
     @Test(description = "The links to the rule docs, CWE entries and OWASP Top 10 categories are derived from the "
             + "rule, followed by the other links in rule-info.json")
     void testDerivedLinks() {
-        String html = RuleDescriptionRenderer.render(null, "Why.", null, List.of(
+        String html = RuleDescriptionRenderer.render(null, "Why.", null, null, List.of(
                         new Link("Duplicate", "https://cwe.mitre.org/data/definitions/22.html"),
                         new Link("Module docs", "https://central.ballerina.io/ballerina/http/latest")),
                 "Avoid X", "https://ballerina.io/learn/scan-rules/#ballerina-1", List.of(22, 73),
@@ -100,7 +100,7 @@ public class RuleDescriptionRendererTest {
 
     @Test(description = "Every OWASP Top 10 category has a page")
     void testAllOwaspCategories() {
-        String html = RuleDescriptionRenderer.render(null, null, null, null, "T", null, List.of(),
+        String html = RuleDescriptionRenderer.render(null, null, null, null, null, "T", null, List.of(),
                 List.of(OwaspTop10.values()))
                 .resources();
         for (OwaspTop10 category : OwaspTop10.values()) {
@@ -144,15 +144,15 @@ public class RuleDescriptionRendererTest {
 
     @Test(description = "An undocumented rule links to its documentation, since SonarQube needs a description")
     void testUndocumentedRule() {
-        RuleDescription description = RuleDescriptionRenderer.render(null, null, null, null, "T",
+        RuleDescription description = RuleDescriptionRenderer.render(null, null, null, null, null, "T",
                 "https://ballerina.io/learn/scan-rules/#ballerina-1", null, null);
         Assert.assertTrue(description.rootCause().contains(
                 "href=\"https://ballerina.io/learn/scan-rules/#ballerina-1\""), description.rootCause());
         Assert.assertNull(description.howToFix());
         Assert.assertTrue(description.resources().contains("Ballerina scan rules - T"), description.resources());
 
-        description = RuleDescriptionRenderer.render(null, " ", null, List.of(), "T", "javascript:x", null,
-                null);
+        description = RuleDescriptionRenderer.render(null, " ", List.of(), null, List.of(), "T", "javascript:x",
+                null, null);
         Assert.assertTrue(description.rootCause().contains("href=\"https://ballerina.io/learn/scan-rules/\""));
         Assert.assertNull(description.resources());
     }
@@ -160,13 +160,34 @@ public class RuleDescriptionRendererTest {
     @Test(description = "A lifecycle notice is shown before the explanation of the rule")
     void testNotice() {
         RuleDescription description = RuleDescriptionRenderer.render("**Removed:** <b>gone</b>.", "Why.", null,
-                null, "T", null, List.of(), List.of());
+                null, null, "T", null, List.of(), List.of());
         Assert.assertEquals(description.rootCause(),
                 "<p><strong>Removed:</strong> &lt;b&gt;gone&lt;/b&gt;.</p>\n<p>Why.</p>");
     }
 
+    @Test(description = "The exceptions of a rule are listed after its explanation, after a lifecycle notice")
+    void testExceptions() {
+        RuleDescription description = RuleDescriptionRenderer.render("**Deprecated.**", "Why.",
+                List.of("A `default` resource of a\nmock service.", "<b>Tests</b>."), null, null, "T", null,
+                List.of(), List.of());
+        Assert.assertEquals(description.rootCause(), """
+                <p><strong>Deprecated.</strong></p>
+                <p>Why.</p>
+                <h3>Exceptions</h3>
+                <ul>
+                <li>A <code>default</code> resource of a
+                mock service.</li>
+                <li>&lt;b&gt;Tests&lt;/b&gt;.</li>
+                </ul>""");
+
+        description = RuleDescriptionRenderer.render(null, null, List.of("Tests."), null, null, "T", null,
+                List.of(), List.of());
+        Assert.assertEquals(description.rootCause(), "<h3>Exceptions</h3>\n<ul>\n<li>Tests.</li>\n</ul>");
+    }
+
     private static RuleDescription render(String rootCause, List<Example> examples, List<Link> moreInfo) {
-        return RuleDescriptionRenderer.render(null, rootCause, examples, moreInfo, "T", null, List.of(), List.of());
+        return RuleDescriptionRenderer.render(null, rootCause, null, examples, moreInfo, "T", null, List.of(),
+                List.of());
     }
 
     private static CodeBlock code(String description, String code, String explanation) {

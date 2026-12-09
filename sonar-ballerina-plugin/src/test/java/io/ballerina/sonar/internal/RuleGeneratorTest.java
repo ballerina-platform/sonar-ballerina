@@ -56,11 +56,14 @@ public class RuleGeneratorTest {
 
     private static final String CENTRAL_RULE_INFO = ruleInfo("{\"key\": \"ballerina:1\", \"name\": \"Central\"}");
     private static final String FILE_RULE_INFO = ruleInfo("{\"key\": \"ballerina:1\", \"name\": \"File\"}");
+    private static final String SCHEMA_2_RULE_INFO = CENTRAL_RULE_INFO.replace("\"1.0\"", "\"2.0\"")
+            .replace("Central", "Schema 2");
     private static final String ETAG = "\"v1\"";
 
     private final Map<String, String> receivedQueries = new ConcurrentHashMap<>();
     private final Map<String, String> receivedEtags = new ConcurrentHashMap<>();
     private volatile int flakyStatus;
+    private volatile String flakyBody;
     private final AtomicInteger etagRequests = new AtomicInteger();
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private HttpServer server;
@@ -94,8 +97,9 @@ public class RuleGeneratorTest {
             }
         });
         flakyStatus = 200;
+        flakyBody = CENTRAL_RULE_INFO;
         server.createContext("/flaky", exchange -> {
-            byte[] bytes = flakyStatus == 200 ? CENTRAL_RULE_INFO.getBytes(StandardCharsets.UTF_8) : new byte[0];
+            byte[] bytes = flakyStatus == 200 ? flakyBody.getBytes(StandardCharsets.UTF_8) : new byte[0];
             exchange.sendResponseHeaders(flakyStatus, bytes.length == 0 ? -1 : bytes.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(bytes);
@@ -180,6 +184,21 @@ public class RuleGeneratorTest {
         RuleGenerator.getInstance().cacheFetchedRules();
         flakyStatus = 503;
         Assert.assertEquals(load(uri("/flaky")).get(0).name(), "Central");
+    }
+
+    @Test(description = "A rule-info.json of schema version 2 is rejected, and the next source is used")
+    void testUnsupportedSchemaVersion() throws SonarBallerinaException, IOException {
+        Assert.assertTrue(SCHEMA_2_RULE_INFO.contains("\"schemaVersion\": \"2.0\""), SCHEMA_2_RULE_INFO);
+        Path file = Files.writeString(cacheDir.resolve("schema-2.json"), SCHEMA_2_RULE_INFO);
+        Assert.assertEquals(RuleGenerator.getInstance().loadRules(Optional.of(file.toString()), uri("/central"),
+                httpClient, cacheDir), bundledRules());
+
+        load(uri("/flaky"));
+        RuleGenerator.getInstance().cacheFetchedRules();
+        flakyBody = SCHEMA_2_RULE_INFO;
+        Assert.assertEquals(load(uri("/flaky")).get(0).name(), "Central");
+        Assert.assertEquals(RuleGenerator.getInstance().loadRules(Optional.of(file.toString()), uri("/flaky"),
+                httpClient, cacheDir).get(0).name(), "Central");
     }
 
     @Test(description = "The cache of another request is not used, since it may hold other rules")

@@ -217,13 +217,14 @@ public final class RuleInfoParser {
                 sonar == null ? null : parseEnum(CleanCodeAttribute.class, sonar.cleanCodeAttribute(), key,
                         "clean code attribute"),
                 sonar == null ? RuleScope.ALL : parseScope(sonar.scope(), key),
-                sonar == null ? null : parseRemediation(sonar.remediation(), key),
+                toRemediation(sonar, rule.remediationEffort(), key),
                 toTags(rule.tags(), cwe, owasp, key),
                 cwe,
                 owasp,
                 RuleDescriptionRenderer.render(lifecycleNotice(key, lifecycle),
                         isBlank(rule.fullDescription()) ? rule.description() : rule.fullDescription(),
-                        rule.examples(), sonar == null ? null : sonar.moreInfo(), title, helpUri, cwe, owasp));
+                        nonBlank(rule.exceptions()), rule.examples(), sonar == null ? null : sonar.moreInfo(),
+                        title, helpUri, cwe, owasp));
     }
 
     /**
@@ -311,6 +312,20 @@ public final class RuleInfoParser {
         owasp.forEach(category -> derived.add(String.format(Locale.ROOT, "owasp-%d-a%02d", OWASP_TOP_10_YEAR,
                 Integer.parseInt(category.name().substring(1)))));
         return List.copyOf(derived);
+    }
+
+    /**
+     * Returns the remediation of the {@code sonar} extension, or else the constant cost of the remediation effort of
+     * the rule, as the scan tool documents it for SonarQube.
+     */
+    private static Remediation toRemediation(Sonar sonar, String remediationEffort, String key) {
+        Remediation remediation = sonar == null ? null : parseRemediation(sonar.remediation(), key);
+        if (remediation != null) {
+            return remediation;
+        }
+        RemediationEffort effort = parseEnum(RemediationEffort.class, remediationEffort, key, "remediation effort");
+        return effort == null ? null
+                : new Remediation(DebtRemediationFunction.Type.CONSTANT_ISSUE, effort.duration, null, null);
     }
 
     private static Remediation parseRemediation(RuleInfo.Remediation remediation, String key) {
@@ -455,6 +470,21 @@ public final class RuleInfoParser {
             case LOW -> org.sonar.api.rule.Severity.MINOR;
             case INFO -> org.sonar.api.rule.Severity.INFO;
         };
+    }
+
+    private enum RemediationEffort {
+        TRIVIAL("5min"),
+        EASY("10min"),
+        MEDIUM("20min"),
+        MAJOR("1h"),
+        HIGH("3h"),
+        COMPLEX("1d");
+
+        private final String duration;
+
+        RemediationEffort(String duration) {
+            this.duration = duration;
+        }
     }
 
     private static List<String> nonBlank(List<String> values) {

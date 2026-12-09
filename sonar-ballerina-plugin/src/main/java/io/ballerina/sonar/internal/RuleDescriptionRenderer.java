@@ -76,6 +76,7 @@ final class RuleDescriptionRenderer {
      *
      * @param notice      a Markdown notice shown first, such as the deprecation of the rule, or {@code null}
      * @param rootCause   the Markdown explanation of why the rule reports an issue, or {@code null}
+     * @param exceptions  what the rule does not report, one exception per entry
      * @param examples    the noncompliant and compliant code examples, or {@code null}
      * @param moreInfo    extra links of the rule, or {@code null}
      * @param title       the rule title
@@ -84,9 +85,10 @@ final class RuleDescriptionRenderer {
      * @param owaspTop10  the OWASP Top 10:2025 categories of the rule
      * @return the description sections
      */
-    static RuleDescription render(String notice, String rootCause, List<Example> examples, List<Link> moreInfo,
-                                  String title, String helpUri, List<Integer> cwe, List<OwaspTop10> owaspTop10) {
-        String renderedRootCause = renderMarkdown(rootCause);
+    static RuleDescription render(String notice, String rootCause, List<String> exceptions, List<Example> examples,
+                                  List<Link> moreInfo, String title, String helpUri, List<Integer> cwe,
+                                  List<OwaspTop10> owaspTop10) {
+        String renderedRootCause = renderMarkdown(withExceptions(rootCause, orEmpty(exceptions)));
         String howToFix = renderExamples(orEmpty(examples));
         String resources = renderLinks(moreInfoLinks(title, helpUri, cwe, owaspTop10, orEmpty(moreInfo)));
         if (renderedRootCause == null && howToFix == null) {
@@ -100,6 +102,21 @@ final class RuleDescriptionRenderer {
                     : renderedNotice + "\n" + renderedRootCause;
         }
         return new RuleDescription(renderedRootCause, howToFix, resources);
+    }
+
+    private static String withExceptions(String rootCause, List<String> exceptions) {
+        if (exceptions.isEmpty()) {
+            return rootCause;
+        }
+        StringBuilder markdown = new StringBuilder();
+        if (rootCause != null && !rootCause.isBlank()) {
+            markdown.append(rootCause.strip()).append("\n\n");
+        }
+        markdown.append("### Exceptions\n\n");
+        // Indents continuation lines so that an exception of several lines stays one list item
+        exceptions.forEach(exception -> markdown.append("- ").append(exception.strip().replace("\n", "\n  "))
+                .append('\n'));
+        return markdown.toString();
     }
 
     static String renderMarkdown(String markdown) {

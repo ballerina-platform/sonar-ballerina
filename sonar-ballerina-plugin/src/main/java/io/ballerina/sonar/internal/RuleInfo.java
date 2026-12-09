@@ -29,9 +29,11 @@ final class RuleInfo {
     private RuleInfo() {
     }
 
+    // exceptions and remediationEffort were added in 1.2. Fields the plugin does not use, such as hint, are not bound.
     record Rule(String key, Integer id, String kind, String name, String severity, String description,
-                String fullDescription, String helpUri, List<String> tags, Standards standards,
-                List<Example> examples, Lifecycle lifecycle, Extensions extensions) {
+                String fullDescription, List<String> exceptions, String remediationEffort, String helpUri,
+                List<String> tags, Standards standards, List<Example> examples, Lifecycle lifecycle,
+                Extensions extensions) {
     }
 
     record Standards(List<Integer> cwe, List<Owasp> owasp) {

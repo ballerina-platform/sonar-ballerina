@@ -235,6 +235,54 @@ public class RuleInfoParserTest {
                 + "\"rules\": [{\"key\": \"ballerina:1\", \"name\": \"N\"}]}").size(), 1);
     }
 
+    @Test(description = "A rule of schema version 1.2 lists its exceptions and takes its remediation from its "
+            + "remediation effort unless the sonar extension gives one")
+    void testSchemaVersion12() throws SonarBallerinaException {
+        List<RuleMetadata> rules = RuleInfoParser.parse("""
+                {"schemaVersion": "1.2", "rules": [
+                  {"key": "ballerina/http:1", "id": 1, "kind": "VULNERABILITY", "severity": "MEDIUM",
+                   "name": "HTTP resources should not use the \\"default\\" accessor",
+                   "description": "One sentence.", "fullDescription": "Why.",
+                   "exceptions": ["Not in `tests`.", " "],
+                   "message": "This resource accepts every HTTP method.", "hint": "Use a specific accessor.",
+                   "remediationEffort": "EASY",
+                   "extensions": {"sonar": {"cleanCodeAttribute": "TRUSTWORTHY"}}},
+                  {"key": "ballerina:2", "name": "N", "remediationEffort": "complex",
+                   "extensions": {"sonar": {"remediation": {"func": "Constant/Issue", "constantCost": "2h"}}}},
+                  {"key": "ballerina:3", "name": "N", "remediationEffort": "COMPLEX",
+                   "extensions": {"sonar": {"remediation": {"func": "Linear"}}}},
+                  {"key": "ballerina:4", "name": "N", "remediationEffort": "HUGE"},
+                  {"key": "ballerina:5", "name": "N", "exceptions": []}
+                ]}
+                """);
+        Assert.assertEquals(rules.size(), 5);
+        RuleMetadata http = rules.get(0);
+        Assert.assertEquals(http.name(), "HTTP resources should not use the \"default\" accessor");
+        Assert.assertEquals(http.description().rootCause(),
+                "<p>Why.</p>\n<h3>Exceptions</h3>\n<ul>\n<li>Not in <code>tests</code>.</li>\n</ul>");
+        Assert.assertEquals(http.remediation(), new RuleMetadata.Remediation(
+                DebtRemediationFunction.Type.CONSTANT_ISSUE, "10min", null, null));
+        Assert.assertEquals(rules.get(1).remediation(), new RuleMetadata.Remediation(
+                DebtRemediationFunction.Type.CONSTANT_ISSUE, "2h", null, null));
+        Assert.assertEquals(rules.get(2).remediation(), new RuleMetadata.Remediation(
+                DebtRemediationFunction.Type.CONSTANT_ISSUE, "1d", null, null));
+        Assert.assertNull(rules.get(3).remediation());
+        Assert.assertNull(rules.get(4).remediation());
+        Assert.assertFalse(rules.get(4).description().rootCause().contains("Exceptions"));
+    }
+
+    @Test(description = "Each remediation effort maps to the constant cost documented for SonarQube")
+    void testRemediationEfforts() throws SonarBallerinaException {
+        Map<String, String> expected = Map.of("TRIVIAL", "5min", "EASY", "10min", "MEDIUM", "20min", "MAJOR", "1h",
+                "HIGH", "3h", "COMPLEX", "1d");
+        for (Map.Entry<String, String> effort : expected.entrySet()) {
+            RuleMetadata rule = RuleInfoParser.parse(ruleInfo("{\"key\": \"ballerina:1\", \"name\": \"N\", "
+                    + "\"remediationEffort\": \"" + effort.getKey() + "\"}")).get(0);
+            Assert.assertEquals(rule.remediation(), new RuleMetadata.Remediation(
+                    DebtRemediationFunction.Type.CONSTANT_ISSUE, effort.getValue(), null, null), effort.getKey());
+        }
+    }
+
     static String ruleInfo(String rules) {
         return "{\"schemaVersion\": \"1.0\", \"rules\": [" + rules + "]}";
     }
