@@ -17,6 +17,8 @@
 
 package io.ballerina.sonar;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import io.ballerina.scan.PlatformPluginContext;
 import org.apache.commons.lang3.SystemUtils;
 import org.testng.Assert;
@@ -25,6 +27,7 @@ import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -46,7 +49,12 @@ public class SonarPlatformPluginTest {
     private static final String TEST_DIRECTORIES = "tests/**,modules/*/tests/**";
     private static final String EXCLUSIONS = "-Dsonar.exclusions=" + NON_BALLERINA_FILES + "," + TEST_DIRECTORIES;
     private static final String PROPERTIES_PATH = "conf dir/sonar project.properties";
-    private static final Path ISSUES_FILE = Path.of("issues.json");
+    private static final Path REPORT = Path.of("report.sarif");
+    private static final String BALLERINA_SERVER = plugins("ballerina", "0.5.0 (build 7)");
+    private static final String LEGACY_BALLERINA_SERVER = plugins("ballerina", "0.4.0 (build 3)");
+    private static final String SERVER_WITHOUT_BALLERINA = plugins("java", "8.20.0.40630");
+
+    private final List<FakeSonarServer> servers = new ArrayList<>();
 
     private final List<Path> tempDirs = new ArrayList<>();
 
@@ -60,24 +68,27 @@ public class SonarPlatformPluginTest {
             }
         }
         tempDirs.clear();
+        servers.forEach(FakeSonarServer::close);
+        servers.clear();
     }
 
     @Test
     public void testUnixCommandPassesEachArgumentWithoutShell() {
         List<String> command = SonarPlatformPlugin.command(false, "sonar-scanner",
-                List.of(EXCLUSIONS, "-DanalyzedResultsPath=/a b/results.json",
+                List.of(EXCLUSIONS, "-Dsonar.ballerina.sarifReportPath=/a b/report.sarif",
                         "-Dproject.settings=" + PROPERTIES_PATH));
-        Assert.assertEquals(command, List.of("sonar-scanner", EXCLUSIONS, "-DanalyzedResultsPath=/a b/results.json",
-                "-Dproject.settings=" + PROPERTIES_PATH));
+        Assert.assertEquals(command, List.of("sonar-scanner", EXCLUSIONS,
+                "-Dsonar.ballerina.sarifReportPath=/a b/report.sarif", "-Dproject.settings=" + PROPERTIES_PATH));
     }
 
     @Test
     public void testWindowsCommandQuotesEachArgumentInOneCommandLine() {
         List<String> command = SonarPlatformPlugin.command(true, "sonar-scanner",
-                List.of(EXCLUSIONS, "-DanalyzedResultsPath=C:\\a b\\results.json",
+                List.of(EXCLUSIONS, "-Dsonar.ballerina.sarifReportPath=C:\\a b\\report.sarif",
                         "-Dproject.settings=a&b.properties"));
         Assert.assertEquals(command, List.of("cmd.exe", "/d", "/s", "/c", "\"sonar-scanner \"" + EXCLUSIONS
-                + "\" \"-DanalyzedResultsPath=C:\\a b\\results.json\" \"-Dproject.settings=a&b.properties\"\""));
+                + "\" \"-Dsonar.ballerina.sarifReportPath=C:\\a b\\report.sarif\" "
+                + "\"-Dproject.settings=a&b.properties\"\""));
     }
 
     @Test
@@ -102,44 +113,76 @@ public class SonarPlatformPluginTest {
     public void testOnScanPassesEveryArgumentToScanner() throws IOException {
         Workspace workspace = workspace();
         writeBallerinaToml(workspace.projectDir(), "1.2.3");
-        SonarPlatformPlugin plugin = workspace.plugin(0);
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(BALLERINA_SERVER));
         plugin.init(context(false, Map.of("sonarProjectPropertiesPath", PROPERTIES_PATH)));
         plugin.onScan(List.of());
 
-        Path issuesFile = workspace.projectDir().resolve(Constants.ISSUES_FILE_PATH).toAbsolutePath();
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
         Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8), expectedArguments(
-                "-DanalyzedResultsPath=" + issuesFile, "-Dproject.settings=" + PROPERTIES_PATH,
+                "-Dsonar.ballerina.sarifReportPath=" + report, "-Dproject.settings=" + PROPERTIES_PATH,
                 "-Dsonar.projectVersion=1.2.3"));
-        Assert.assertEquals(Files.readString(issuesFile, StandardCharsets.UTF_8), "[]");
+        JsonObject sarif = JsonParser.parseString(Files.readString(report, StandardCharsets.UTF_8))
+                .getAsJsonObject();
+        Assert.assertEquals(sarif.get("version").getAsString(), "2.1.0");
+        Assert.assertTrue(sarif.getAsJsonArray("runs").get(0).getAsJsonObject().getAsJsonArray("results")
+                .isEmpty());
+    }
+
+    @Test
+    public void testOnScanHandsReportToSonarWithoutBallerinaPlugin() throws IOException {
+        Workspace workspace = workspace();
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(SERVER_WITHOUT_BALLERINA));
+        plugin.init(context(false, Map.of()));
+        plugin.onScan(List.of());
+
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
+        Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8),
+                expectedArguments("-Dsonar.sarifReportPaths=" + report));
+    }
+
+    @Test
+    public void testOnScanGivesLegacySensorAnEmptyReport() throws IOException {
+        Workspace workspace = workspace();
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(LEGACY_BALLERINA_SERVER));
+        plugin.init(context(false, Map.of()));
+        CapturedStreams streams = capture(() -> plugin.onScan(List.of()));
+
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
+        Path legacyReport = workspace.projectDir().resolve(Constants.EMPTY_LEGACY_REPORT_FILE).toAbsolutePath();
+        Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8),
+                expectedArguments("-Dsonar.sarifReportPaths=" + report, "-DanalyzedResultsPath=" + legacyReport));
+        Assert.assertEquals(Files.readString(legacyReport, StandardCharsets.UTF_8), "[]");
+        Assert.assertTrue(streams.err().contains("has Ballerina plugin 0.4.0 (build 3)"), streams.err());
     }
 
     @Test
     public void testOnScanWithoutPropertiesPath() throws IOException {
         Workspace workspace = workspace();
-        SonarPlatformPlugin plugin = workspace.plugin(0);
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(BALLERINA_SERVER));
         plugin.init(context(false, Map.of()));
         plugin.onScan(List.of());
 
-        Path issuesFile = workspace.projectDir().resolve(Constants.ISSUES_FILE_PATH).toAbsolutePath();
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
         Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8),
-                expectedArguments("-DanalyzedResultsPath=" + issuesFile));
+                expectedArguments("-Dsonar.ballerina.sarifReportPath=" + report));
     }
 
     @Test
-    public void testOnScanTriggeredByPlatformOnlySavesIssues() throws IOException {
+    public void testOnScanTriggeredByPlatformOnlyWarns() throws IOException {
         Workspace workspace = workspace();
         SonarPlatformPlugin plugin = workspace.plugin(0);
         plugin.init(context(true, Map.of()));
-        plugin.onScan(List.of());
+        CapturedStreams streams = capture(() -> plugin.onScan(List.of()));
 
         Assert.assertFalse(Files.exists(workspace.argumentsFile()));
-        Assert.assertTrue(Files.exists(workspace.projectDir().resolve(Constants.ISSUES_FILE_PATH)));
+        Assert.assertFalse(Files.exists(workspace.projectDir().resolve(Constants.HANDOFF_FILE)));
+        Assert.assertTrue(streams.err().contains("upgrade the plugin on the server to 0.5.0"), streams.err());
     }
 
     @Test
     public void testOnScanWritesScannerOutputToStandardError() throws IOException {
         Workspace workspace = workspace();
-        SonarPlatformPlugin plugin = workspace.plugin(0);
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(BALLERINA_SERVER));
         plugin.init(context(false, Map.of()));
         CapturedStreams streams = capture(() -> plugin.onScan(List.of()));
 
@@ -151,7 +194,7 @@ public class SonarPlatformPluginTest {
     @Test
     public void testOnScanFailsWhenScannerFails() throws IOException {
         Workspace workspace = workspace();
-        SonarPlatformPlugin plugin = workspace.plugin(3);
+        SonarPlatformPlugin plugin = workspace.plugin(3, serverEnvironment(BALLERINA_SERVER));
         plugin.init(context(false, Map.of()));
         CapturedStreams streams = capture(() -> {
             IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
@@ -169,7 +212,7 @@ public class SonarPlatformPluginTest {
     public void testOnScanFailsWithoutScanner() throws IOException {
         Workspace workspace = workspace();
         SonarPlatformPlugin plugin = new SonarPlatformPlugin(workspace.root().resolve("missing").toString(), false,
-                workspace.projectDir());
+                workspace.projectDir(), serverEnvironment(BALLERINA_SERVER));
         plugin.init(context(false, Map.of()));
 
         RuntimeException exception = Assert.expectThrows(RuntimeException.class, () -> plugin.onScan(List.of()));
@@ -183,7 +226,7 @@ public class SonarPlatformPluginTest {
         writeBallerinaToml(projectDir, "2.3.0");
 
         Assert.assertEquals(scannerArguments(projectDir, Map.of()), expectedArguments(
-                "-DanalyzedResultsPath=" + ISSUES_FILE, "-Dsonar.projectVersion=2.3.0"));
+                "-Dsonar.ballerina.sarifReportPath=" + REPORT, "-Dsonar.projectVersion=2.3.0"));
     }
 
     @Test
@@ -194,7 +237,7 @@ public class SonarPlatformPluginTest {
                 StandardCharsets.UTF_8);
 
         Assert.assertEquals(scannerArguments(projectDir, Map.of()), expectedArguments(
-                "-DanalyzedResultsPath=" + ISSUES_FILE, "-Dsonar.projectVersion=2.3.0"));
+                "-Dsonar.ballerina.sarifReportPath=" + REPORT, "-Dsonar.projectVersion=2.3.0"));
     }
 
     @Test
@@ -206,14 +249,14 @@ public class SonarPlatformPluginTest {
                 StandardCharsets.UTF_8);
 
         Assert.assertEquals(scannerArguments(projectDir, Map.of("sonarProjectPropertiesPath", PROPERTIES_PATH)),
-                expectedArguments("-DanalyzedResultsPath=" + ISSUES_FILE, "-Dproject.settings=" + PROPERTIES_PATH,
-                        "-Dsonar.projectVersion=2.3.0"));
+                expectedArguments("-Dsonar.ballerina.sarifReportPath=" + REPORT,
+                        "-Dproject.settings=" + PROPERTIES_PATH, "-Dsonar.projectVersion=2.3.0"));
     }
 
     @Test
     public void testScannerArgumentsWithoutBallerinaToml() throws IOException {
         Assert.assertEquals(scannerArguments(projectDir(), Map.of()),
-                expectedArguments("-DanalyzedResultsPath=" + ISSUES_FILE));
+                expectedArguments("-Dsonar.ballerina.sarifReportPath=" + REPORT));
     }
 
     @Test
@@ -223,7 +266,7 @@ public class SonarPlatformPluginTest {
                 StandardCharsets.UTF_8);
 
         Assert.assertEquals(scannerArguments(projectDir, Map.of()),
-                expectedArguments("-DanalyzedResultsPath=" + ISSUES_FILE));
+                expectedArguments("-Dsonar.ballerina.sarifReportPath=" + REPORT));
     }
 
     private static List<String> expectedArguments(String... arguments) {
@@ -234,9 +277,337 @@ public class SonarPlatformPluginTest {
     }
 
     private static List<String> scannerArguments(Path projectDir, Map<String, String> platformArgs) {
-        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
         plugin.init(context(false, platformArgs));
-        return plugin.scannerArguments(ISSUES_FILE);
+        return plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR);
+    }
+
+    @Test
+    public void testScannerArgumentsWithoutBallerinaPlugin() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.sarifReportPaths=" + REPORT));
+    }
+
+    @Test
+    public void testUseSarifHandoffSkipsServerCheck() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(BALLERINA_SERVER));
+        plugin.init(context(false, Map.of("useSarifHandoff", "true")));
+
+        CapturedStreams streams = capture(() -> Assert.assertEquals(plugin.reportTarget(System.err),
+                SonarPlatformPlugin.ReportTarget.SARIF_IMPORT));
+        Assert.assertEquals(streams.err(), "");
+        Assert.assertTrue(servers.get(0).requests().isEmpty());
+    }
+
+    @Test
+    public void testBallerinaPluginUsedWhenUseSarifHandoffIsFalse() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(BALLERINA_SERVER));
+        plugin.init(context(false, Map.of("useSarifHandoff", "false")));
+
+        CapturedStreams streams = capture(() -> Assert.assertEquals(plugin.reportTarget(System.err),
+                SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR));
+        Assert.assertEquals(streams.err(), "");
+    }
+
+    @Test
+    public void testFallbackToSarifImportWarns() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(SERVER_WITHOUT_BALLERINA));
+        plugin.init(context(false, Map.of()));
+
+        CapturedStreams streams = capture(() -> Assert.assertEquals(plugin.reportTarget(System.err),
+                SonarPlatformPlugin.ReportTarget.SARIF_IMPORT));
+        Assert.assertTrue(streams.err().startsWith("WARNING: "), streams.err());
+        Assert.assertTrue(streams.err().contains("useSarifHandoff = true"), streams.err());
+    }
+
+    @Test
+    public void testLegacyBallerinaPluginFallsBackToSarifImport() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(LEGACY_BALLERINA_SERVER));
+        plugin.init(context(false, Map.of()));
+
+        CapturedStreams streams = capture(() -> Assert.assertEquals(plugin.reportTarget(System.err),
+                SonarPlatformPlugin.ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR));
+        Assert.assertTrue(streams.err().contains("Upgrade the plugin on the server to 0.5.0"), streams.err());
+        Assert.assertEquals(servers.get(0).requests(), List.of(SonarServer.PLUGINS_API));
+    }
+
+    @Test
+    public void testReadsSarifReportFromVersion050() {
+        Assert.assertFalse(SonarServer.readsSarifReport("0.4.0"));
+        Assert.assertFalse(SonarServer.readsSarifReport("0.4.1-SNAPSHOT"));
+        Assert.assertFalse(SonarServer.readsSarifReport("0.4.10 (build 2)"));
+        Assert.assertFalse(SonarServer.readsSarifReport("0.3.9 (build 1)"));
+        Assert.assertFalse(SonarServer.readsSarifReport("0.4"));
+        Assert.assertTrue(SonarServer.readsSarifReport("0.5.0"));
+        Assert.assertTrue(SonarServer.readsSarifReport("0.5.0-SNAPSHOT"));
+        Assert.assertTrue(SonarServer.readsSarifReport("0.5.1 (build 2)"));
+        Assert.assertTrue(SonarServer.readsSarifReport("0.5"));
+        Assert.assertTrue(SonarServer.readsSarifReport("0.10.0"));
+        Assert.assertTrue(SonarServer.readsSarifReport("1.0.0"));
+    }
+
+    @Test
+    public void testUnreadablePluginVersionFails() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(plugins("ballerina", "dev")));
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.reportTarget(System.err));
+        Assert.assertTrue(exception.getMessage().contains("without a version that can be read: 'dev'"),
+                exception.getMessage());
+        Assert.assertTrue(exception.getMessage().contains("set useSarifHandoff = true"), exception.getMessage());
+    }
+
+    @Test
+    public void testFailedServerCheckNamesUseSarifHandoff() throws IOException {
+        FakeSonarServer server = FakeSonarServer.start(401, "");
+        servers.add(server);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_HOST_URL", server.url()));
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.reportTarget(System.err));
+        Assert.assertTrue(exception.getMessage().contains("HTTP 401"), exception.getMessage());
+        Assert.assertTrue(exception.getMessage().contains("set useSarifHandoff = true"), exception.getMessage());
+    }
+
+    @Test
+    public void testAuthenticationFailureNamesToken() throws IOException {
+        FakeSonarServer server = FakeSonarServer.start(403, "");
+        servers.add(server);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_HOST_URL", server.url()));
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.reportTarget(System.err));
+        Assert.assertTrue(exception.getMessage().contains("requires authentication"), exception.getMessage());
+        Assert.assertFalse(exception.getMessage().contains("browse the project"), exception.getMessage());
+    }
+
+    @Test
+    public void testRedirectIsNotFollowedWithToken() throws IOException {
+        FakeSonarServer target = server(BALLERINA_SERVER);
+        FakeSonarServer server = FakeSonarServer.start(302, "",
+                Map.of("Location", target.url() + SonarServer.PLUGINS_API));
+        servers.add(server);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_HOST_URL", server.url(), "SONAR_TOKEN", "secret"));
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.reportTarget(System.err));
+        Assert.assertTrue(exception.getMessage().contains("redirected to " + target.url()), exception.getMessage());
+        Assert.assertTrue(target.requests().isEmpty());
+    }
+
+    @Test
+    public void testHostUrlWithoutSchemeFailsWithExplanation() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_HOST_URL", "localhost:9000"));
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.reportTarget(System.err));
+        Assert.assertTrue(exception.getMessage().contains("must start with http:// or https://"),
+                exception.getMessage());
+        Assert.assertTrue(exception.getMessage().contains("set useSarifHandoff = true"), exception.getMessage());
+    }
+
+    @Test
+    public void testSarifImportKeepsReportsOfOtherTools() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.sarifReportPaths=build/semgrep.sarif\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.sarifReportPaths=build/semgrep.sarif," + REPORT));
+    }
+
+    @Test
+    public void testSarifImportKeepsReportsOfScannerInstallation() throws IOException {
+        Path bin = scannerInstallation("sonar.sarifReportPaths=build/semgrep.sarif\n", true);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("PATH", bin.toString()));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.sarifReportPaths=build/semgrep.sarif," + REPORT));
+    }
+
+    @Test
+    public void testSarifImportPrefersReportsOfPropertiesFile() throws IOException {
+        Path bin = scannerInstallation("sonar.sarifReportPaths=build/installation.sarif\n", true);
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.sarifReportPaths=build/project.sarif\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir,
+                Map.of("PATH", bin.toString()));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.sarifReportPaths=build/project.sarif," + REPORT));
+    }
+
+    @Test
+    public void testNonExecutableScannerOnPathIsSkipped() throws IOException {
+        if (SystemUtils.IS_OS_WINDOWS) {
+            throw new SkipException("Windows has no executable permission");
+        }
+        Path first = scannerInstallation("sonar.host.url=https://first.example.com\n", false);
+        Path second = scannerInstallation("sonar.host.url=https://second.example.com\n", true);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("PATH", first + File.pathSeparator + second));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://second.example.com");
+    }
+
+    @Test
+    public void testHostUrlAndTokenFromScannerJsonParams() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.host.url=https://file.example.com\nsonar.token=file\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of(
+                "SONAR_SCANNER_JSON_PARAMS",
+                "{\"sonar.host.url\":\"https://json.example.com\",\"sonar.token\":\"json\"}",
+                "SONARQUBE_SCANNER_PARAMS", "{\"sonar.host.url\":\"https://legacy.example.com\"}"));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://json.example.com");
+        Assert.assertEquals(plugin.token().orElseThrow(), "json");
+
+        SonarPlatformPlugin direct = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of(
+                "SONAR_HOST_URL", "https://env.example.com",
+                "SONARQUBE_SCANNER_PARAMS",
+                "{\"sonar.host.url\":\"https://legacy.example.com\",\"sonar.token\":\"l\"}"));
+        direct.init(context(false, Map.of()));
+        Assert.assertEquals(direct.hostUrl(), "https://env.example.com");
+        Assert.assertEquals(direct.token().orElseThrow(), "l");
+    }
+
+    @Test
+    public void testHostUrlAndTokenResolvePlaceholders() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.host.url=https://${env.SONAR_ENDPOINT}/${sonar.context}\nsonar.context=sonar\n"
+                        + "sonar.token=${sonar.token}\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir,
+                Map.of("SONAR_ENDPOINT", "ci.example.com"));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://ci.example.com/sonar");
+        Assert.assertTrue(plugin.token().isEmpty());
+    }
+
+    @Test
+    public void testHostUrlAndTokenFromScannerInstallation() throws IOException {
+        Path bin = scannerInstallation("sonar.host.url=https://scanner.example.com\nsonar.token=scanner\n", true);
+        Path projectDir = projectDir();
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir,
+                Map.of("Path", bin.toString()));
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://scanner.example.com");
+        Assert.assertEquals(plugin.token().orElseThrow(), "scanner");
+
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.host.url=https://project.example.com\n", StandardCharsets.UTF_8);
+        Assert.assertEquals(plugin.hostUrl(), "https://project.example.com");
+    }
+
+    @Test(expectedExceptions = IllegalStateException.class,
+            expectedExceptionsMessageRegExp = "useSarifHandoff .* must be true or false, not yes")
+    public void testInvalidUseSarifHandoff() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of("useSarifHandoff", "yes")));
+
+        plugin.reportTarget(System.err);
+    }
+
+    @Test
+    public void testOnScanWithUseSarifHandoffHandsReportToSonar() throws IOException {
+        Workspace workspace = workspace();
+        SonarPlatformPlugin plugin = workspace.plugin(0, serverEnvironment(BALLERINA_SERVER));
+        plugin.init(context(false, Map.of("useSarifHandoff", "true")));
+        plugin.onScan(List.of());
+
+        Path report = workspace.projectDir().resolve(Constants.HANDOFF_FILE).toAbsolutePath();
+        Assert.assertEquals(Files.readAllLines(workspace.argumentsFile(), StandardCharsets.UTF_8),
+                expectedArguments("-Dsonar.sarifReportPaths=" + report));
+    }
+
+    @Test
+    public void testHostUrlAndTokenDefaults() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), Map.of());
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "http://localhost:9000");
+        Assert.assertTrue(plugin.token().isEmpty());
+    }
+
+    @Test
+    public void testHostUrlAndTokenFromPropertiesFile() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.host.url=https://sonar.example.com/\nsonar.login=legacy\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://sonar.example.com");
+        Assert.assertEquals(plugin.token().orElseThrow(), "legacy");
+    }
+
+    @Test
+    public void testHostUrlAndTokenPreferEnvironmentAndIgnorePlatformArgs() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.host.url=https://file.example.com\nsonar.token=file\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir,
+                Map.of("SONAR_HOST_URL", "https://env.example.com", "SONAR_TOKEN", "env"));
+        plugin.init(context(false, Map.of("sonar.host.url", "https://args.example.com", "sonar.token", "args")));
+
+        Assert.assertEquals(plugin.hostUrl(), "https://env.example.com");
+        Assert.assertEquals(plugin.token().orElseThrow(), "env");
+    }
+
+    // Returns the bin directory of a SonarScanner installation whose conf/sonar-scanner.properties has the given text
+    private Path scannerInstallation(String properties, boolean executable) throws IOException {
+        Path scannerHome = projectDir();
+        Path bin = Files.createDirectories(scannerHome.resolve("bin"));
+        Path scanner = Files.writeString(bin.resolve("sonar-scanner"), "", StandardCharsets.UTF_8);
+        if (executable && !SystemUtils.IS_OS_WINDOWS) {
+            Files.setPosixFilePermissions(scanner, PosixFilePermissions.fromString("rwx------"));
+        }
+        Path conf = Files.createDirectories(scannerHome.resolve("conf"));
+        Files.writeString(conf.resolve("sonar-scanner.properties"), properties, StandardCharsets.UTF_8);
+        return bin;
+    }
+
+    private static String plugins(String key, String version) {
+        return "{\"plugins\":[{\"key\":\"" + key + "\",\"name\":\"" + key + "\",\"version\":\"" + version
+                + "\"}]}";
+    }
+
+    private FakeSonarServer server(String plugins) throws IOException {
+        FakeSonarServer server = FakeSonarServer.start(200, plugins);
+        servers.add(server);
+        return server;
+    }
+
+    private Map<String, String> serverEnvironment(String plugins) throws IOException {
+        return Map.of("SONAR_HOST_URL", server(plugins).url());
     }
 
     private Path projectDir() throws IOException {
@@ -303,6 +674,10 @@ public class SonarPlatformPluginTest {
         }
 
         SonarPlatformPlugin plugin(int scannerExitCode) throws IOException {
+            return plugin(scannerExitCode, Map.of());
+        }
+
+        SonarPlatformPlugin plugin(int scannerExitCode, Map<String, String> environment) throws IOException {
             Files.createDirectories(scannerDir());
             Path scanner = scanner();
             Files.writeString(scanner, "#!/bin/sh\n"
@@ -311,7 +686,7 @@ public class SonarPlatformPluginTest {
                     + "echo 'scanner stderr' >&2\n"
                     + "exit " + scannerExitCode + "\n", StandardCharsets.UTF_8);
             Files.setPosixFilePermissions(scanner, PosixFilePermissions.fromString("rwx------"));
-            return new SonarPlatformPlugin(scanner.toString(), false, projectDir);
+            return new SonarPlatformPlugin(scanner.toString(), false, projectDir, environment);
         }
     }
 
