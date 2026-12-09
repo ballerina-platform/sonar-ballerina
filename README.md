@@ -208,28 +208,46 @@ previous one in the same SonarQube project.
 
 ## Rule metadata
 
-The plugin loads its rules, including the "Why is this an issue?", "How can I fix it?" and "More info" sections shown
-for each rule, from the `rule-info.json` file of the Ballerina static code analysis tool. When the SonarQube server
-starts, the plugin uses the first of these sources that is available:
+The plugin loads its rules, including the "Why is this an issue?", "How can I fix it?" and "More info" sections shown for each rule, from the platform-neutral `rule-info.json` of the Ballerina static code analysis tool. The file is maintained at [`scan-command/tool-scan/resources/rule-info.json`](https://github.com/ballerina-platform/static-code-analysis-tool/blob/main/scan-command/tool-scan/resources/rule-info.json) in the scan tool repository, and its format is documented in [Rule info](https://github.com/ballerina-platform/static-code-analysis-tool/blob/main/docs/static-code-analysis-tool/RuleInfo.md). The plugin derives the SonarQube metadata of each rule from its generic fields and its `sonar` extension.
 
-1. The `ruleInfoUrl` set in `sonar-ballerina-plugin/build.gradle`, or the `sonar.ballerina.ruleInfoUrl` property in
-   `conf/sonar.properties` of the SonarQube server, which overrides it without rebuilding the plugin.
-2. The `ruleInfoFallbackUrl` set in `sonar-ballerina-plugin/build.gradle`, which points to the `main` branch of the
-   official scan tool repository. Rules without documentation there link to the
-   [scan rules page](https://ballerina.io/learn/scan-rules/) instead.
-3. The copy cached at `~/.sonar-ballerina/rule-info.json` by the last successful fetch.
-4. The snapshot bundled from `sonar-ballerina-plugin/src/main/rule-info/rule-info.json`, with a warning that the rules
-   may be outdated.
+When the SonarQube server starts, the plugin uses the first of these sources that is available:
 
-A source that cannot be reached within the timeout, does not respond with HTTP 200, or does not contain valid rules is
-skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded
-once per server start, so restart the server to pick up changes to `rule-info.json`.
+1. The local file set by the `sonar.ballerina.ruleInfoFile` property in `conf/sonar.properties`, if set. The plugin then does not call Ballerina Central. Use it on a server without internet access: download `rule-info.json` on a machine that has access, copy it to the server, and set the property to its path.
+2. The Ballerina Central rule-info API, which serves every Ballerina rule from a single host, so that a corporate network needs to allow only that host. If the copy cached by the last fetch is unchanged, Central responds with HTTP 304 and the plugin uses the cached copy.
+3. The copy cached at `~/.sonar-ballerina/rule-info-v1.json` by the last successful fetch, if it was fetched for the same distribution and scan tool versions.
+4. The snapshot bundled from `sonar-ballerina-plugin/src/main/rule-info/rule-info.json`, with a warning that the rules may be outdated.
 
-To refresh the bundled snapshot from `ruleInfoUrl`, run `./gradlew :sonar-ballerina-plugin:updateRuleInfoSnapshot`, and
-review the diff before committing it.
+A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
 
-See [Writing rule-info.json entries](sonar-ballerina-plugin/src/main/rule-info/README.md) for how to decide the
-value of each field, and how to derive it from the `rules.json` file of each analyzer.
+> [!NOTE]
+> The pre-releases of 1.0.0 call the rule-info API of the development instance of Ballerina Central, `https://api.dev-central.ballerina.io/2.0/docs/scan/rule-info/v1`, so allow that host through a corporate network. Until the API is deployed there, the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files of another schema version, or in the SonarQube format of earlier plugin versions, are rejected.
+
+### Rule versions
+
+The plugin asks Ballerina Central for every rule up to the distribution and scan tool versions set by these properties in `conf/sonar.properties`:
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `sonar.ballerina.distribution` | `latest` | The Ballerina distribution, such as `2201.13.0`. |
+| `sonar.ballerina.scanToolVersion` | `latest` | The version of the Ballerina scan tool, such as `0.14.0`. |
+
+A SonarQube server analyzes projects on many versions, and drops the issues of a rule it does not know, so set these to the newest versions any project uses, or leave them at `latest`. The response includes deprecated and removed rules. They stay registered as deprecated, with a notice at the top of their description, so projects on earlier versions keep reporting them.
+
+### Proxy
+
+The plugin connects to Ballerina Central through the proxy set for the SonarQube server in `conf/sonar.properties`:
+
+| Property | Description |
+|----------|-------------|
+| `https.proxyHost`, `https.proxyPort` | The HTTPS proxy, used when set. The port defaults to `443`. |
+| `http.proxyHost`, `http.proxyPort` | The HTTP proxy, used when no HTTPS proxy is set. The port defaults to `80`. |
+| `http.proxyUser`, `http.proxyPassword` | The credentials sent to the proxy only. |
+
+When none of these are set, the JVM's default proxy settings apply. Java disables Basic authentication for HTTPS tunneling through a proxy by default. To allow it, add `-Djdk.http.auth.tunneling.disabledSchemes=` to `sonar.web.javaAdditionalOpts` in `conf/sonar.properties`. If the proxy inspects TLS traffic, add its CA certificate to the truststore of the Java runtime of the SonarQube server.
+
+### Bundled snapshot
+
+To refresh the bundled snapshot from the scan tool repository, run `./gradlew :sonar-ballerina-plugin:updateRuleInfoSnapshot`, and review the diff before committing it.
 
 ## Contribute to Ballerina
 
