@@ -62,7 +62,7 @@ public class RuleInfoParserTest {
         Assert.assertEquals(checkpanic.cwe(), List.of(248, 636));
         Assert.assertEquals(checkpanic.owaspTop10Y2025(), List.of(OwaspTop10.A10));
         Assert.assertEquals(checkpanic.remediation(), new RuleMetadata.Remediation(
-                DebtRemediationFunction.Type.CONSTANT_ISSUE, "5min", null, null));
+                DebtRemediationFunction.Type.CONSTANT_ISSUE, "10min", null, null));
         Assert.assertEquals(checkpanic.scope(), RuleScope.ALL);
         Assert.assertEquals(checkpanic.status(), RuleStatus.READY);
         Assert.assertEquals(checkpanic.cleanCodeAttribute(), CleanCodeAttribute.COMPLETE);
