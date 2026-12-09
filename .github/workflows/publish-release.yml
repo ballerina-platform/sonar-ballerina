@@ -57,5 +57,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.BALLERINA_BOT_TOKEN }}
         run: |
-          gh release create v$VERSION --title "sonar-ballerina-v$VERSION"
+          # A version with a suffix, such as 1.0.0-alpha.1, is a pre-release and must not become the latest release
+          PRERELEASE_FLAG=""
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create v$VERSION --title "sonar-ballerina-v$VERSION" $PRERELEASE_FLAG
           gh pr create --base ${GITHUB_REF##*/} --title "[Automated] Sync ${GITHUB_REF##*/} after $VERSION release" --body "Sync ${GITHUB_REF##*/} after $VERSION release"
