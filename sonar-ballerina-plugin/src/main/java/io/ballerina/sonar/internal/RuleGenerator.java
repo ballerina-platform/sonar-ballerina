@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -137,6 +138,24 @@ public final class RuleGenerator {
                     DEFAULT_CACHE_DIR));
         }
         return List.copyOf(rules);
+    }
+
+    /**
+     * Returns the keys of the rules in the snapshot of rule-info.json bundled with the plugin. The sensor runs on the
+     * analysis machine, which does not see the rules the server fetched, so it uses these to tell a rule of the
+     * repository from one that the server does not have.
+     *
+     * @return the rule keys, or an empty set when the snapshot cannot be read
+     */
+    public static Set<String> bundledRuleKeys() {
+        try {
+            return RuleInfoParser.parse(readBundledResource(BUNDLED_RULE_INFO_PATH)).stream()
+                    .map(RuleMetadata::id)
+                    .collect(Collectors.toUnmodifiableSet());
+        } catch (SonarBallerinaException e) {
+            LOGGER.warn("Failed to read the bundled Ballerina rules: {}", describe(e));
+            return Set.of();
+        }
     }
 
     /**
