@@ -33,11 +33,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.Reader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -63,7 +65,8 @@ import static io.ballerina.sonar.Constants.SONAR_SARIF_REPORT_PATHS;
  * with a Ballerina plugin older than 0.5.0, Sonar's built-in SARIF import reports them as external issues, with a
  * warning. Setting {@code useSarifHandoff = true}
  * in the {@code [[platform]]} table of Scan.toml always hands the report to Sonar's SARIF import, without asking the
- * server.
+ * server. The report is saved in a temporary directory, which is deleted once SonarScanner ends, so the project is
+ * left as it was.
  *
  * @since 0.1.0
  */
@@ -89,12 +92,14 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String NON_BALLERINA_FILES = String.join(",", "**/*.java", "**/*.xml", "**/*.yaml",
             "**/*.go", "**/*.kt", "**/*.js", "**/*.html", "**/*.YAML", "**/*.rb", "**/*.scala", "**/*.py");
     private static final String TEST_DIRECTORIES = String.join(",", "tests/**", "modules/*/tests/**");
+    private static final String HANDOFF_DIRECTORY_PREFIX = "ballerina-sonar-handoff-";
 
     private final String scanner;
     private final boolean windows;
     private final Path projectDir;
     private final SonarServer sonarServer;
     private final Map<String, String> environment;
+    private final Path tempDir;
     private PlatformPluginContext platformPluginContext;
 
     public SonarPlatformPlugin() {
@@ -102,11 +107,17 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     }
 
     SonarPlatformPlugin(String scanner, boolean windows, Path projectDir, Map<String, String> environment) {
+        this(scanner, windows, projectDir, environment, Path.of(System.getProperty("java.io.tmpdir")));
+    }
+
+    SonarPlatformPlugin(String scanner, boolean windows, Path projectDir, Map<String, String> environment,
+                        Path tempDir) {
         this.scanner = scanner;
         this.windows = windows;
         this.projectDir = projectDir;
         this.sonarServer = new SonarServer();
         this.environment = Map.copyOf(environment);
+        this.tempDir = tempDir;
     }
 
     @Override
@@ -131,18 +142,22 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                     + "bal scan --platforms=sonarqube instead of sonar-scanner.");
             return;
         }
-        Path report = saveReport(issues);
-
         ReportTarget target = reportTarget(log);
-        if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
-            saveEmptyLegacyReport();
+        Path handoffDir = createHandoffDirectory();
+        try {
+            Path report = saveReport(issues, handoffDir);
+            if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
+                saveEmptyLegacyReport(emptyLegacyReport(report));
+            }
+            ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner,
+                    scannerArguments(report, target)))
+                    .directory(projectDir.toFile())
+                    .redirectErrorStream(true)
+                    .redirectInput(ProcessBuilder.Redirect.INHERIT);
+            runScanner(processBuilder, log);
+        } finally {
+            deleteHandoffDirectory(handoffDir, log);
         }
-        ProcessBuilder processBuilder = new ProcessBuilder(command(windows, scanner,
-                scannerArguments(report, target)))
-                .directory(projectDir.toFile())
-                .redirectErrorStream(true)
-                .redirectInput(ProcessBuilder.Redirect.INHERIT);
-        runScanner(processBuilder, log);
     }
 
     /**
@@ -160,28 +175,39 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     /**
      * Returns where the report goes. With {@code useSarifHandoff = true}, it goes to Sonar's SARIF import without
      * asking the server; otherwise it goes there, with a warning, only when the server does not have the Ballerina
-     * plugin, or has one older than 0.5.0, whose sensor cannot read the report.
+     * plugin, or has one older than 0.5.0, whose sensor cannot read the report. When the server cannot be asked, it
+     * goes there too, with a warning, beside an empty legacy report, which every server accepts; SonarScanner then
+     * reports a server it cannot reach or a token it cannot use.
      *
      * @param log the stream to write the warning to
      * @return where the report goes
+     * @throws IllegalStateException when {@code sonar.host.url} is not a valid http or https URL
      */
     ReportTarget reportTarget(PrintStream log) {
         if (useSarifHandoff()) {
             return ReportTarget.SARIF_IMPORT;
         }
         String hostUrl = hostUrl();
-        Optional<String> pluginVersion = sonarServer.ballerinaPluginVersion(hostUrl, token());
-        if (pluginVersion.isEmpty()) {
+        SonarServer.PluginCheck check = sonarServer.ballerinaPlugin(hostUrl, token());
+        if (check instanceof SonarServer.PluginCheck.Unknown unknown) {
+            log.println("WARNING: unable to check whether the SonarQube server at " + hostUrl + " has the "
+                    + "Ballerina plugin: " + unknown.reason() + ". Sonar's SARIF import reports the Ballerina issues "
+                    + "as external issues, which the Ballerina quality profile does not apply to. Set "
+                    + USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of Scan.toml to use the SARIF "
+                    + "import without this check.");
+            return ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR;
+        }
+        if (!(check instanceof SonarServer.PluginCheck.Installed installed)) {
             log.println("WARNING: " + hostUrl + " does not have the Ballerina plugin, so Sonar's SARIF import "
                     + "reports the Ballerina issues as external issues, which the Ballerina quality profile does not "
                     + "apply to. Install the plugin, or set " + USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] "
                     + "table of Scan.toml to use the SARIF import deliberately.");
             return ReportTarget.SARIF_IMPORT;
         }
-        if (SonarServer.readsSarifReport(pluginVersion.get())) {
+        if (SonarServer.readsSarifReport(installed.version())) {
             return ReportTarget.BALLERINA_SENSOR;
         }
-        log.println("WARNING: " + hostUrl + " has Ballerina plugin " + pluginVersion.get() + ", which cannot read "
+        log.println("WARNING: " + hostUrl + " has Ballerina plugin " + installed.version() + ", which cannot read "
                 + "the report of this platform plugin, so Sonar's SARIF import reports the Ballerina issues as "
                 + "external issues, which the Ballerina quality profile does not apply to. Upgrade the plugin on the "
                 + "server to 0.5.0 or later.");
@@ -219,14 +245,17 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         if (target == ReportTarget.BALLERINA_SENSOR) {
             scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
         } else {
-            // The argument overrides the configured list, so the reports of other tools listed there are kept
+            if (configured(SARIF_REPORT_PATH).isPresent()) {
+                scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
+            }
             String otherReports = configured(SONAR_SARIF_REPORT_PATHS).orElse("").trim();
+            String reportField = csvField(report.toString());
             scannerArguments.add("-D" + SONAR_SARIF_REPORT_PATHS + "="
-                    + (otherReports.isEmpty() ? report : otherReports + "," + report));
+                    + (otherReports.isEmpty() ? reportField : otherReports + "," + reportField));
         }
         // Without a report, the older sensor runs bal scan itself, which ends in this plugin and fails the analysis
         if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
-            scannerArguments.add("-D" + LEGACY_REPORT_PATH + "=" + emptyLegacyReport());
+            scannerArguments.add("-D" + LEGACY_REPORT_PATH + "=" + emptyLegacyReport(report));
         }
         String sonarProjectPropertiesPath = platformPluginContext.platformArgs().get(PROPERTIES_PATH_ARG);
         if (sonarProjectPropertiesPath != null) {
@@ -234,6 +263,13 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
         packageVersion().ifPresent(version -> scannerArguments.add("-D" + PROJECT_VERSION + "=" + version));
         return scannerArguments;
+    }
+
+    static String csvField(String value) {
+        if (value.indexOf(',') < 0 && value.indexOf('"') < 0 && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
+            return value;
+        }
+        return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 
     /**
@@ -492,12 +528,12 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         return properties;
     }
 
-    private Path emptyLegacyReport() {
-        return projectDir.resolve(EMPTY_LEGACY_REPORT_FILE).toAbsolutePath();
+    // The empty legacy report is saved beside the SARIF report, so it is deleted with it
+    private static Path emptyLegacyReport(Path report) {
+        return report.resolveSibling(EMPTY_LEGACY_REPORT_FILE);
     }
 
-    private void saveEmptyLegacyReport() {
-        Path destination = emptyLegacyReport();
+    private static void saveEmptyLegacyReport(Path destination) {
         try {
             Files.writeString(destination, "[]", StandardCharsets.UTF_8);
         } catch (IOException ex) {
@@ -506,8 +542,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
     }
 
-    private Path saveReport(List<Issue> issues) {
-        Path destination = projectDir.resolve(HANDOFF_FILE).toAbsolutePath();
+    private Path saveReport(List<Issue> issues, Path handoffDir) {
+        Path destination = handoffDir.resolve(HANDOFF_FILE);
         try {
             Files.writeString(destination, SarifWriter.write(SarifWriter.entries(issues), projectDir),
                     StandardCharsets.UTF_8);
@@ -516,5 +552,25 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                     + ex.getMessage(), ex);
         }
         return destination;
+    }
+
+    private Path createHandoffDirectory() {
+        try {
+            return Files.createTempDirectory(tempDir, HANDOFF_DIRECTORY_PREFIX).toAbsolutePath();
+        } catch (IOException ex) {
+            throw new IllegalStateException("Unable to create a temporary directory for the SARIF report in "
+                    + tempDir + ": " + ex.getMessage(), ex);
+        }
+    }
+
+    // A file that cannot be deleted only warns, so that it does not hide the result of SonarScanner
+    private static void deleteHandoffDirectory(Path handoffDir, PrintStream log) {
+        try (Stream<Path> paths = Files.walk(handoffDir)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(path);
+            }
+        } catch (IOException | UncheckedIOException ex) {
+            log.println("WARNING: unable to delete the temporary directory " + handoffDir + ": " + ex.getMessage());
+        }
     }
 }

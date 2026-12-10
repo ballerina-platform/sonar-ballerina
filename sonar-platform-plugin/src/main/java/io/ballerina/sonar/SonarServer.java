@@ -63,29 +63,57 @@ class SonarServer {
             .build();
 
     /**
-     * Returns the version of the Ballerina plugin that the server has, if it has one. SonarQube Cloud has no custom
-     * plugins, so it is not asked.
+     * What the server answered about the Ballerina plugin.
+     */
+    sealed interface PluginCheck {
+
+        /**
+         * The server has the Ballerina plugin.
+         *
+         * @param version the version of the plugin, which {@link #readsSarifReport(String)} can parse
+         */
+        record Installed(String version) implements PluginCheck {
+        }
+
+        /**
+         * The server does not have the Ballerina plugin.
+         */
+        record NotInstalled() implements PluginCheck {
+        }
+
+        /**
+         * The server could not be asked, or its answer could not be read.
+         *
+         * @param reason why the check failed, as a clause
+         */
+        record Unknown(String reason) implements PluginCheck {
+        }
+    }
+
+    /**
+     * Asks the server whether it has the Ballerina plugin, and which version. SonarQube Cloud has no custom plugins,
+     * so it is not asked.
      *
      * @param hostUrl the URL of the server, without a trailing slash
      * @param token   the token to authenticate with, if any
-     * @return the version of the Ballerina plugin, which {@link #readsSarifReport(String)} can parse
-     * @throws IllegalStateException when the server cannot be asked, since a wrong guess would either fail the
-     *                               analysis or move every issue to a new rule key
+     * @return the answer, which is {@link PluginCheck.Unknown} when the server cannot be asked; SonarScanner then
+     *         reports a server it cannot reach or a token it cannot use
+     * @throws IllegalStateException when the URL of the server is not a valid http or https URL
      */
-    Optional<String> ballerinaPluginVersion(String hostUrl, Optional<String> token) {
+    PluginCheck ballerinaPlugin(String hostUrl, Optional<String> token) {
         URI host;
         try {
             host = new URI(hostUrl);
         } catch (URISyntaxException ex) {
-            throw failure(hostUrl, "sonar.host.url " + hostUrl + " is not a valid URL");
+            throw invalidHostUrl(hostUrl, "is not a valid URL");
         }
         String scheme = host.getScheme();
         if (scheme == null || host.getHost() == null
                 || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-            throw failure(hostUrl, "sonar.host.url " + hostUrl + " must start with http:// or https://");
+            throw invalidHostUrl(hostUrl, "must start with http:// or https://");
         }
         if (isSonarCloud(host)) {
-            return Optional.empty();
+            return new PluginCheck.NotInstalled();
         }
         URI pluginsUri = URI.create(hostUrl + PLUGINS_API);
         HttpRequest.Builder request = HttpRequest.newBuilder(pluginsUri)
@@ -99,44 +127,47 @@ class SonarServer {
         try {
             response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (IOException ex) {
-            throw failure(hostUrl, "the request to " + pluginsUri + " failed: " + describe(ex)
-                    + "; check that sonar.host.url is right and the server is running");
+            return new PluginCheck.Unknown("the request to " + pluginsUri + " failed: " + describe(ex));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw failure(hostUrl, "the request to " + pluginsUri + " was interrupted");
+            return new PluginCheck.Unknown("the request to " + pluginsUri + " was interrupted");
         }
         int status = response.statusCode();
         if (status == 401 || status == 403) {
-            throw failure(hostUrl, pluginsUri + " answered HTTP " + status + "; the server requires "
-                    + "authentication, so set a valid sonar.token, or SONAR_TOKEN");
+            return new PluginCheck.Unknown(pluginsUri + " answered HTTP " + status + ", so the token may be "
+                    + "missing, or not allowed to list the plugins of the server");
         }
         if (status >= 300 && status < 400) {
             String location = response.headers().firstValue("Location").orElse("an unknown location");
-            throw failure(hostUrl, pluginsUri + " redirected to " + location + "; set sonar.host.url to the "
-                    + "URL of the server itself");
+            return new PluginCheck.Unknown(pluginsUri + " redirected to " + location + ", which is not followed; "
+                    + "set sonar.host.url to the URL of the server itself");
         }
         if (status != 200) {
-            throw failure(hostUrl, pluginsUri + " answered HTTP " + status);
+            return new PluginCheck.Unknown(pluginsUri + " answered HTTP " + status);
         }
-        Optional<JsonElement> plugin = ballerinaPlugin(response.body()).orElseThrow(() -> failure(hostUrl,
-                pluginsUri + " answered with an unexpected response, which is not a list of plugins"));
+        Optional<Optional<JsonElement>> plugins = ballerinaPlugin(response.body());
+        if (plugins.isEmpty()) {
+            return new PluginCheck.Unknown(pluginsUri + " answered with an unexpected response, which is not a "
+                    + "list of plugins");
+        }
+        Optional<JsonElement> plugin = plugins.get();
         if (plugin.isEmpty()) {
-            return Optional.empty();
+            return new PluginCheck.NotInstalled();
         }
         JsonElement version = plugin.get().getAsJsonObject().get("version");
         String versionText = version != null && version.isJsonPrimitive() ? version.getAsString().trim() : "";
         if (!VERSION.matcher(versionText).matches()) {
-            throw failure(hostUrl, pluginsUri + " lists the Ballerina plugin without a version that can be read: '"
-                    + versionText + "'");
+            return new PluginCheck.Unknown(pluginsUri + " lists the Ballerina plugin without a version that can be "
+                    + "read: '" + versionText + "'");
         }
-        return Optional.of(versionText);
+        return new PluginCheck.Installed(versionText);
     }
 
     /**
      * Returns whether a version of the Ballerina plugin has the sensor that reads the SARIF report. The sensor of an
      * older version runs {@code bal scan} itself and reads only its legacy JSON report.
      *
-     * @param version the version, as {@link #ballerinaPluginVersion(String, Optional)} returns it
+     * @param version the version, as {@link PluginCheck.Installed} gives it
      * @return whether the plugin reads the SARIF report
      */
     static boolean readsSarifReport(String version) {
@@ -185,11 +216,8 @@ class SonarServer {
         return Optional.of(Optional.empty());
     }
 
-    private static IllegalStateException failure(String hostUrl, String reason) {
-        return new IllegalStateException("Unable to check whether the SonarQube server at " + hostUrl
-                + " has the Ballerina plugin: " + reason + ". To report without this check, set "
-                + SonarPlatformPlugin.USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of Scan.toml, "
-                + "which reports the issues through Sonar's SARIF import as external issues");
+    private static IllegalStateException invalidHostUrl(String hostUrl, String problem) {
+        return new IllegalStateException("sonar.host.url " + hostUrl + " " + problem);
     }
 
     private static String describe(IOException ex) {

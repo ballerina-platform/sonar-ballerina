@@ -21,6 +21,13 @@ package io.ballerina.sonar;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import io.ballerina.scan.Issue;
+import io.ballerina.scan.Rule;
+import io.ballerina.scan.RuleKind;
+import io.ballerina.scan.Source;
+import io.ballerina.tools.diagnostics.Location;
+import io.ballerina.tools.text.LineRange;
+import io.ballerina.tools.text.TextRange;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -45,6 +52,10 @@ public class SarifWriterTest {
         Assert.assertEquals(rules.size(), 2);
         JsonObject coreRule = rules.get(0).getAsJsonObject();
         Assert.assertEquals(coreRule.get("id").getAsString(), "ballerina:1");
+        // A rule without a name of its own is named by its description, which is also its short description
+        Assert.assertEquals(coreRule.get("name").getAsString(), "Avoid checkpanic");
+        Assert.assertFalse(coreRule.getAsJsonObject("properties").has("name"));
+        Assert.assertFalse(coreRule.has("fullDescription"));
         Assert.assertEquals(coreRule.getAsJsonObject("shortDescription").get("text").getAsString(),
                 "Avoid checkpanic");
         Assert.assertEquals(coreRule.getAsJsonObject("properties").get("source").getAsString(), "BUILT_IN");
@@ -97,6 +108,120 @@ public class SarifWriterTest {
                 .getAsJsonObject("artifactLocation");
         Assert.assertEquals(artifactLocation.get("uri").getAsString(), outside.toUri().toString());
         Assert.assertFalse(artifactLocation.has("uriBaseId"));
+    }
+
+    @Test
+    public void testWritesIssueTextAsMessage() {
+        Path main = ROOT.resolve("main.bal");
+        SarifWriter.Entry rule = TestIssues.entry("ballerina:1", "Avoid checkpanic", main);
+        JsonObject run = run(List.of(new SarifWriter.Entry(rule.rule(), rule.source(), rule.filePath(),
+                rule.lineRange(), "Parameter `retries` is never used. Remove it.")));
+
+        JsonObject result = run.getAsJsonArray("results").get(0).getAsJsonObject();
+        Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(),
+                "Parameter `retries` is never used. Remove it.");
+        JsonObject ruleObject = run.getAsJsonObject("tool").getAsJsonObject("driver").getAsJsonArray("rules").get(0)
+                .getAsJsonObject();
+        Assert.assertEquals(ruleObject.getAsJsonObject("shortDescription").get("text").getAsString(),
+                "Avoid checkpanic");
+    }
+
+    @Test
+    public void testWritesNameDescriptionAndFullDescriptionOfRule() {
+        SarifWriter.Entry entry = TestIssues.entry("ballerina:1", "Avoid checkpanic", ROOT.resolve("main.bal"));
+        Rule rule = new Rule() {
+            @Override
+            public String id() {
+                return "ballerina:1";
+            }
+
+            @Override
+            public int numericId() {
+                return 1;
+            }
+
+            @Override
+            public String name() {
+                return "`checkpanic` should not be used";
+            }
+
+            @Override
+            public String description() {
+                return "Avoid checkpanic";
+            }
+
+            @Override
+            public String details() {
+                return "`checkpanic` panics on an error.";
+            }
+
+            @Override
+            public RuleKind kind() {
+                return RuleKind.CODE_SMELL;
+            }
+        };
+        JsonObject ruleObject = run(List.of(new SarifWriter.Entry(rule, entry.source(), entry.filePath(),
+                entry.lineRange()))).getAsJsonObject("tool").getAsJsonObject("driver").getAsJsonArray("rules").get(0)
+                .getAsJsonObject();
+
+        Assert.assertEquals(ruleObject.get("name").getAsString(), "`checkpanic` should not be used");
+        Assert.assertEquals(ruleObject.getAsJsonObject("shortDescription").get("text").getAsString(),
+                "Avoid checkpanic");
+        Assert.assertEquals(ruleObject.getAsJsonObject("fullDescription").get("text").getAsString(),
+                "`checkpanic` panics on an error.");
+        Assert.assertFalse(ruleObject.getAsJsonObject("properties").has("name"));
+    }
+
+    @Test
+    public void testIssueTextJoinsMessageAndHint() {
+        Assert.assertEquals(SarifWriter.issueText(" Parameter `a` is never used ", " Remove it. "),
+                "Parameter `a` is never used. Remove it.");
+        Assert.assertEquals(SarifWriter.issueText("Is `a` used?", "Remove it."), "Is `a` used? Remove it.");
+        Assert.assertEquals(SarifWriter.issueText("Avoid it!", "Remove it."), "Avoid it! Remove it.");
+        Assert.assertEquals(SarifWriter.issueText("Parameter `a` is never used.", "Remove it."),
+                "Parameter `a` is never used. Remove it.");
+        Assert.assertEquals(SarifWriter.issueText(" Parameter `a` is never used ", null),
+                "Parameter `a` is never used");
+        Assert.assertEquals(SarifWriter.issueText("Parameter `a` is never used", " "), "Parameter `a` is never used");
+        Assert.assertNull(SarifWriter.issueText(null, "Remove it."));
+        Assert.assertNull(SarifWriter.issueText(" ", "Remove it."));
+    }
+
+    // The plugin builds against scan-command 0.14.0, whose Issue has no message, as do the scan tools before 1.0.0
+    @Test
+    public void testIssueWithoutMessageKeepsRuleName() {
+        SarifWriter.Entry rule = TestIssues.entry("ballerina:1", "Avoid checkpanic", ROOT.resolve("main.bal"));
+        Issue issue = new Issue() {
+            @Override
+            public Location location() {
+                return new Location() {
+                    @Override
+                    public LineRange lineRange() {
+                        return rule.lineRange();
+                    }
+
+                    @Override
+                    public TextRange textRange() {
+                        return TextRange.from(0, 1);
+                    }
+                };
+            }
+
+            @Override
+            public Rule rule() {
+                return rule.rule();
+            }
+
+            @Override
+            public Source source() {
+                return rule.source();
+            }
+        };
+
+        SarifWriter.Entry entry = SarifWriter.Entry.of(issue);
+        Assert.assertNull(entry.text());
+        JsonObject result = run(List.of(entry)).getAsJsonArray("results").get(0).getAsJsonObject();
+        Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(), "Avoid checkpanic");
     }
 
     private static JsonObject run(List<SarifWriter.Entry> entries) {

@@ -206,7 +206,9 @@ final class SarifReportReader {
         JsonObject properties = object(rule, "properties");
         String shortDescription = text(rule, "shortDescription");
         String message = firstNonBlank(text(result, "message"), shortDescription, ruleId);
-        String ruleName = firstNonBlank(string(properties, RULE_NAME), shortDescription, ruleId);
+        // The platform plugin of 1.0.0-alpha.1 gives the name in the properties of the rule, not in its name
+        String ruleName = firstNonBlank(string(rule, RULE_NAME), string(properties, RULE_NAME), shortDescription,
+                ruleId);
         String description = firstNonBlank(text(rule, "fullDescription"), shortDescription, message);
         String level = firstNonBlank(string(result, "level"),
                 string(object(rule, "defaultConfiguration"), "level"), "warning");
