@@ -245,10 +245,13 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         if (target == ReportTarget.BALLERINA_SENSOR) {
             scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
         } else {
-            // The argument overrides the configured list, so the reports of other tools listed there are kept
+            if (configured(SARIF_REPORT_PATH).isPresent()) {
+                scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
+            }
             String otherReports = configured(SONAR_SARIF_REPORT_PATHS).orElse("").trim();
+            String reportField = csvField(report.toString());
             scannerArguments.add("-D" + SONAR_SARIF_REPORT_PATHS + "="
-                    + (otherReports.isEmpty() ? report : otherReports + "," + report));
+                    + (otherReports.isEmpty() ? reportField : otherReports + "," + reportField));
         }
         // Without a report, the older sensor runs bal scan itself, which ends in this plugin and fails the analysis
         if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
@@ -260,6 +263,13 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
         packageVersion().ifPresent(version -> scannerArguments.add("-D" + PROJECT_VERSION + "=" + version));
         return scannerArguments;
+    }
+
+    static String csvField(String value) {
+        if (value.indexOf(',') < 0 && value.indexOf('"') < 0 && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
+            return value;
+        }
+        return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 
     /**

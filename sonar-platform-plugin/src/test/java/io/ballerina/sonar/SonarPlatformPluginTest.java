@@ -504,6 +504,39 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testSarifImportOverridesConfiguredSensorReport() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.ballerina.sarifReportPath=build/stale.sarif\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
+        plugin.init(context(false, Map.of()));
+
+        Assert.assertEquals(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.ballerina.sarifReportPath=" + REPORT,
+                        "-Dsonar.sarifReportPaths=" + REPORT));
+    }
+
+    @Test
+    public void testSarifImportQuotesReportPathWithComma() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.sarifReportPaths=build/semgrep.sarif\n", StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
+        plugin.init(context(false, Map.of()));
+        Path report = Path.of("scan,cache", "report.sarif");
+
+        Assert.assertEquals(plugin.scannerArguments(report, SonarPlatformPlugin.ReportTarget.SARIF_IMPORT),
+                expectedArguments("-Dsonar.sarifReportPaths=build/semgrep.sarif,\"" + report + "\""));
+    }
+
+    @Test
+    public void testCsvField() {
+        Assert.assertEquals(SonarPlatformPlugin.csvField("/tmp/report.sarif"), "/tmp/report.sarif");
+        Assert.assertEquals(SonarPlatformPlugin.csvField("/tmp/a,b/report.sarif"), "\"/tmp/a,b/report.sarif\"");
+        Assert.assertEquals(SonarPlatformPlugin.csvField("/tmp/a\"b/r.sarif"), "\"/tmp/a\"\"b/r.sarif\"");
+    }
+
+    @Test
     public void testSarifImportKeepsReportsOfScannerInstallation() throws IOException {
         Path bin = scannerInstallation("sonar.sarifReportPaths=build/semgrep.sarif\n", true);
         SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
