@@ -136,7 +136,7 @@ useSarifHandoff = true
 | `name` | Yes | Must be `sonarqube`. |
 | `path` | Yes | The path of `sonar-platform-plugin-<version>.jar`, absolute or relative to the project root. |
 | `sonarProjectPropertiesPath` | No | The path of the properties file, passed to `sonar-scanner` as `project.settings`. A relative path is resolved against the directory `bal scan` runs in. When it is not set, `sonar-scanner` reads `sonar-project.properties` from the directory `bal scan` runs in, so run it from the project root. |
-| `useSarifHandoff` | No | `true` to hand the SARIF report of the issues to Sonar's built-in SARIF import (`sonar.sarifReportPaths`), which reports every issue as an external issue that the Ballerina quality profile does not apply to. Defaults to `false`: the issues go to the Ballerina plugin's sensor and are reported against the Ballerina rules, or, when the server does not have the plugin, as on SonarQube Cloud, or has a version older than 0.5.0, go to the SARIF import with a warning. |
+| `useSarifHandoff` | No | `true` to hand the SARIF report of the issues to Sonar's built-in SARIF import (`sonar.sarifReportPaths`), which reports every issue as an external issue that the Ballerina quality profile does not apply to. Defaults to `false`: the issues go to the Ballerina plugin's sensor and are reported against the Ballerina rules, or, when the server does not have the plugin, as on SonarQube Cloud, or has a version older than 0.5.0, go to the SARIF import with a warning. When the server cannot be asked which plugins it has, for example because the token is not allowed to list them, the issues also go to the SARIF import with a warning, and `sonar-scanner` still runs. |
 
 ### `sonar-project.properties`
 
@@ -166,11 +166,11 @@ overrides any value set for them in `sonar-project.properties`:
 | `sonar.test.exclusions` | The same non-Ballerina files as `sonar.exclusions`. |
 | `sonar.projectVersion` | The `version` of the `[package]` table in `Ballerina.toml`. It is not set when `Ballerina.toml` has no version. |
 | `sonar.ballerina.sarifReportPath` | The path of the SARIF report of the issues found by `bal scan`, which the Ballerina plugin's sensor reads, when the server has the Ballerina plugin 0.5.0 or later and `useSarifHandoff` is not `true`. |
-| `analyzedResultsPath` | The path of an empty legacy report, when the server has a Ballerina plugin older than 0.5.0. Its sensor reads this instead of running `bal scan` itself, and the issues go to the SARIF import. |
+| `analyzedResultsPath` | The path of an empty legacy report, when the server has a Ballerina plugin older than 0.5.0, or cannot be asked which plugins it has. An older sensor reads this instead of running `bal scan` itself, and the issues go to the SARIF import. |
 | `sonar.sarifReportPaths` | The same SARIF report, which Sonar's built-in SARIF import reads, otherwise. Any reports already listed for this property, in `SONAR_SCANNER_JSON_PARAMS`, `sonar-project.properties` or the `sonar-scanner` installation's `conf/sonar-scanner.properties`, are kept, and this report is added after them. |
 
-The issues are saved to `sonar-handoff.sarif` in the directory `bal scan` runs in (the workspace root for a
-workspace), so add it to `.gitignore` there.
+The issues are saved to `sonar-handoff.sarif` in a temporary directory, which is deleted once `sonar-scanner` ends,
+whether it passes or fails, so nothing is left in the project.
 
 ## Analyzing a Ballerina project
 
@@ -192,7 +192,7 @@ Once the analysis is done, the issues appear in the project on the SonarQube ser
 With scan tool 0.15.0 or later, a workspace reports to SonarQube as one project. Declare the `sonarqube` entry in the
 workspace `Scan.toml`, put `sonar-project.properties` in the workspace root, and run `bal scan --platforms=sonarqube`
 from the workspace root. `bal scan` scans every member, then runs `sonar-scanner` once, with the issues of all the
-members in one `sonar-handoff.sarif` in the workspace root.
+members in one SARIF report.
 
 A workspace scan reports only to the platforms of the workspace `Scan.toml`. A `[[platform]]` entry in a member's own
 `Scan.toml` is ignored, with a warning.
@@ -220,7 +220,7 @@ When the SonarQube server starts, the plugin uses the first of these sources tha
 A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
 
 > [!NOTE]
-> The pre-releases of 1.0.0 call the rule-info API of the development instance of Ballerina Central, `https://api.dev-central.ballerina.io/2.0/docs/scan/rule-info/v1`, so allow that host through a corporate network. Until the API is deployed there, the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files of another schema version, or in the SonarQube format of earlier plugin versions, are rejected.
+> The pre-releases of 1.0.0 call the rule-info API of the development instance of Ballerina Central, `https://api.dev-central.ballerina.io/2.0/docs/scan/rule-info`, so allow that host through a corporate network. Until the API is deployed there, the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files of another schema version, or in the SonarQube format of earlier plugin versions, are rejected.
 
 ### Rule versions
 
