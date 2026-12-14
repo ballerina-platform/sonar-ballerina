@@ -62,5 +62,11 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          gh release create v$VERSION --title "sonar-ballerina-v$VERSION" $PRERELEASE_FLAG
+          ASSETS=()
+          for MODULE in sonar-ballerina-plugin sonar-platform-plugin; do
+            JAR="$MODULE-$VERSION.jar"
+            (cd "$MODULE/build/libs" && sha256sum "$JAR" > "$JAR.sha256")
+            ASSETS+=("$MODULE/build/libs/$JAR" "$MODULE/build/libs/$JAR.sha256")
+          done
+          gh release create v$VERSION --title "sonar-ballerina-v$VERSION" $PRERELEASE_FLAG "${ASSETS[@]}"
           gh pr create --base ${GITHUB_REF##*/} --title "[Automated] Sync ${GITHUB_REF##*/} after $VERSION release" --body "Sync ${GITHUB_REF##*/} after $VERSION release"
