@@ -224,6 +224,47 @@ public class SarifWriterTest {
         Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(), "Avoid checkpanic");
     }
 
+    @Test
+    public void testIssueOfOlderScanToolKeepsRuleName() {
+        SarifWriter.Entry rule = TestIssues.entry("ballerina:1", "Avoid checkpanic", ROOT.resolve("main.bal"));
+        Issue issue = new Issue() {
+            @Override
+            public Location location() {
+                return new Location() {
+                    @Override
+                    public LineRange lineRange() {
+                        return rule.lineRange();
+                    }
+
+                    @Override
+                    public TextRange textRange() {
+                        return TextRange.from(0, 1);
+                    }
+                };
+            }
+
+            @Override
+            public Rule rule() {
+                return rule.rule();
+            }
+
+            @Override
+            public Source source() {
+                return rule.source();
+            }
+
+            @Override
+            public String message() {
+                throw new NoSuchMethodError("io.ballerina.scan.Issue.message()");
+            }
+        };
+
+        SarifWriter.Entry entry = SarifWriter.Entry.of(issue);
+        Assert.assertNull(entry.text());
+        JsonObject result = run(List.of(entry)).getAsJsonArray("results").get(0).getAsJsonObject();
+        Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(), "Avoid checkpanic");
+    }
+
     private static JsonObject run(List<SarifWriter.Entry> entries) {
         JsonObject sarif = JsonParser.parseString(SarifWriter.write(entries, ROOT)).getAsJsonObject();
         Assert.assertEquals(sarif.get("version").getAsString(), "2.1.0");

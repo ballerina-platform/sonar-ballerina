@@ -55,8 +55,8 @@ final class SarifWriter {
      * @param source    whether the rule is a core rule or an analyzer's
      * @param filePath  the path of the file the issue is in
      * @param lineRange the 0-based range of the issue
-     * @param text      the message and hint of the issue, or {@code null} when it has no message, in which case the
-     *                  rule's name is written instead
+     * @param text      the message and hint of the issue, or {@code null} when it has no message or the scan tool
+     *                  cannot give one, in which case the rule's name is written instead
      */
     record Entry(Rule rule, Source source, String filePath, LineRange lineRange, String text) {
 
@@ -68,7 +68,15 @@ final class SarifWriter {
             String filePath = issue instanceof IssueImpl issueImpl
                     ? issueImpl.filePath() : issue.location().lineRange().fileName();
             return new Entry(issue.rule(), issue.source(), filePath, issue.location().lineRange(),
-                    issueText(issue.message(), issue.hint()));
+                    issueText(issue));
+        }
+    }
+
+    static String issueText(Issue issue) {
+        try {
+            return issueText(issue.message(), issue.hint());
+        } catch (NoSuchMethodError | AbstractMethodError ex) {
+            return null;
         }
     }
 
