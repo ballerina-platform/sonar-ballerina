@@ -72,11 +72,7 @@ The repository builds two plugins:
 | `sonar-ballerina-plugin` | `sonar-ballerina-plugin/build/libs/sonar-ballerina-plugin-<version>.jar` | The SonarQube server. It defines the Ballerina language, rules and quality profile, and reports the issues found. |
 | `sonar-platform-plugin` | `sonar-platform-plugin/build/libs/sonar-platform-plugin-<version>.jar` | The `bal scan` tool. It saves the issues found and runs `sonar-scanner` to upload them. |
 
-Download both JARs from the GitHub packages of this repository
-([`sonar-ballerina-plugin`](https://github.com/ballerina-platform/sonar-ballerina/packages/2580146),
-[`sonar-platform-plugin`](https://github.com/ballerina-platform/sonar-ballerina/packages/2580149)), or build them from
-source. The build fetches `io.ballerina.scan:scan-command` from GitHub Packages, so first export your GitHub user name
-as `packageUser` and a personal access token with the `read:packages` scope as `packagePAT`:
+Download both JARs from the assets of a [GitHub release](https://github.com/ballerina-platform/sonar-ballerina/releases), which also has a `.sha256` file for each JAR to check the download with `sha256sum -c sonar-ballerina-plugin-<version>.jar.sha256` (`shasum -a 256 -c` on macOS), or build them from source. The build fetches `io.ballerina.scan:scan-command` from GitHub Packages, so first export your GitHub user name as `packageUser` and a personal access token with the `read:packages` scope as `packagePAT`:
 
 ```bash
 export packageUser=<github-user-name>
