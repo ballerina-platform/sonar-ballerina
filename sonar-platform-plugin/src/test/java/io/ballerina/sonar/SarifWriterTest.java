@@ -55,7 +55,8 @@ public class SarifWriterTest {
         // A rule without a name of its own is named by its description, which is also its short description
         Assert.assertEquals(coreRule.get("name").getAsString(), "Avoid checkpanic");
         Assert.assertFalse(coreRule.getAsJsonObject("properties").has("name"));
-        Assert.assertFalse(coreRule.has("fullDescription"));
+        Assert.assertEquals(coreRule.getAsJsonObject("fullDescription").get("text").getAsString(),
+                "Avoid checkpanic");
         Assert.assertEquals(coreRule.getAsJsonObject("shortDescription").get("text").getAsString(),
                 "Avoid checkpanic");
         Assert.assertEquals(coreRule.getAsJsonObject("properties").get("source").getAsString(), "BUILT_IN");

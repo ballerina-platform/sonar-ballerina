@@ -76,6 +76,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String PROPERTIES_PATH_ARG = "sonarProjectPropertiesPath";
     static final String USE_SARIF_HANDOFF_ARG = "useSarifHandoff";
     private static final String DEFAULT_PROPERTIES_FILE = "sonar-project.properties";
+    private static final String SOURCES = "sonar.sources";
     private static final String HOST_URL = "sonar.host.url";
     private static final String TOKEN = "sonar.token";
     private static final String LEGACY_TOKEN = "sonar.login";
@@ -230,7 +231,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     /**
      * Builds the arguments of the scanner. As {@code -D} arguments, they override any value in the properties file.
      * The package version in {@code Ballerina.toml} becomes {@code sonar.projectVersion}. The Ballerina test
-     * directories are indexed as test code, and left out of the main code, since a file cannot be both.
+     * directories are indexed as test code, and left out of the main code, since a file cannot be both. The whole
+     * project is the main code, unless the user has set {@code sonar.sources}.
      *
      * @param report the SARIF report of the issues found
      * @param target where the report goes
@@ -239,6 +241,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     List<String> scannerArguments(Path report, ReportTarget target) {
         List<String> scannerArguments = new ArrayList<>();
         scannerArguments.add("-Dsonar.exclusions=" + NON_BALLERINA_FILES + "," + TEST_DIRECTORIES);
+        if (configured(SOURCES).isEmpty()) {
+            scannerArguments.add("-D" + SOURCES + "=.");
+        }
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
         scannerArguments.add("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES);

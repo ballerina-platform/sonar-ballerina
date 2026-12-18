@@ -154,6 +154,7 @@ sonar.projectName=My Ballerina Project
 | `sonar.token` | Yes, unless anonymous analysis is allowed | A token to authenticate with the server. Set the `SONAR_TOKEN` environment variable instead, so that the token is not committed. |
 | `sonar.host.url` | No | The URL of the SonarQube server. Defaults to `http://localhost:9000`. It is looked up as `sonar-scanner` looks it up: the `SONAR_HOST_URL` environment variable, then the `SONAR_SCANNER_JSON_PARAMS` and `SONARQUBE_SCANNER_PARAMS` environment variables, then this file, then the `conf/sonar-scanner.properties` file of the `sonar-scanner` installation on the `PATH`. `${env.NAME}` and `${property}` placeholders are resolved. `bal scan` asks this server which version of the Ballerina plugin it has, through `/api/plugins/installed`, so set it in one of these places, not in `Scan.toml`. |
 | `sonar.projectName` | No | The name shown in SonarQube. Defaults to the project key. |
+| `sonar.sources` | No | The files and directories to analyze as source code, separated by commas. When it is not set here, in `SONAR_SCANNER_JSON_PARAMS` or `SONARQUBE_SCANNER_PARAMS`, or in the `conf/sonar-scanner.properties` file of the `sonar-scanner` installation, the platform plugin sets it to `.`, the whole project. Issues in files outside it are skipped with a warning. |
 
 When run through `bal scan`, the platform plugin sets these properties on the `sonar-scanner` command line, which
 overrides any value set for them in `sonar-project.properties`:
@@ -210,14 +211,16 @@ previous one in the same SonarQube project.
 
 The plugin loads its rules, including the "Why is this an issue?", "How can I fix it?" and "More info" sections shown for each rule, from the platform-neutral `rule-info.json` of the Ballerina static code analysis tool. The file is maintained at [`scan-command/tool-scan/resources/rule-info.json`](https://github.com/ballerina-platform/static-code-analysis-tool/blob/main/scan-command/tool-scan/resources/rule-info.json) in the scan tool repository, and its format is documented in [Rule info](https://github.com/ballerina-platform/static-code-analysis-tool/blob/main/docs/static-code-analysis-tool/RuleInfo.md). The plugin derives the SonarQube metadata of each rule from its generic fields and its `sonar` extension.
 
-When the SonarQube server starts, the plugin uses the first of these sources that is available:
+When SonarQube loads the rules of the plugin, the plugin uses the first of these sources that is available:
 
 1. The local file set by the `sonar.ballerina.ruleInfoFile` property in `conf/sonar.properties`, if set. The plugin then does not call Ballerina Central. Use it on a server without internet access: download `rule-info.json` on a machine that has access, copy it to the server, and set the property to its path.
 2. The Ballerina Central rule-info API, which serves every Ballerina rule from a single host, so that a corporate network needs to allow only that host. If the copy cached by the last fetch is unchanged, Central responds with HTTP 304 and the plugin uses the cached copy.
 3. The copy cached at `~/.sonar-ballerina/rule-info-v1.json` by the last successful fetch, if it was fetched for the same distribution and scan tool versions.
 4. The snapshot bundled from `sonar-ballerina-plugin/src/main/rule-info/rule-info.json`, with a warning that the rules may be outdated.
 
-A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start. The rules are loaded once per server start, so restart the server to pick up changes.
+A source that cannot be read or reached within the timeout, responds with a status other than HTTP 200 or a usable HTTP 304, is larger than 10 MiB, or does not contain valid rules is skipped with a warning. If none of the sources can be loaded, the SonarQube server fails to start.
+
+SonarQube decides when to load the rules. SonarQube 26.11 loads them at server start only when its database is new, or when a plugin, the Ballerina plugin or any other, was added, removed or updated since the last start. Otherwise it keeps the rules already in its database, so a restart alone does not pick up new rules from Ballerina Central, an edited rule file, or a change to a `sonar.ballerina.*` property. When it skips them, `logs/web.log` has the line `No plugin change detected`. Upgrading the Ballerina plugin loads the rules again.
 
 > [!NOTE]
 > The pre-releases of 1.0.0 call the rule-info API of the development instance of Ballerina Central, `https://api.dev-central.ballerina.io/2.0/docs/scan/rule-info`, so allow that host through a corporate network. Until the API is deployed there, the plugin loads its rules from the cache or the bundled snapshot. To use newer rules, set `sonar.ballerina.ruleInfoFile` to a `rule-info.json` of schema version 1, such as the one packed at `resources/rule-info.json` in the `ballerina/tool_scan` bala from version 0.15.0, or `scan-command/tool-scan/resources/rule-info.json` of the scan tool repository. Files of another schema version, or in the SonarQube format of earlier plugin versions, are rejected.

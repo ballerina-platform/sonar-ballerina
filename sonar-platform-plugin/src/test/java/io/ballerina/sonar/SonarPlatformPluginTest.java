@@ -316,8 +316,41 @@ public class SonarPlatformPluginTest {
                 expectedArguments("-Dsonar.ballerina.sarifReportPath=" + REPORT));
     }
 
+    @Test
+    public void testScannerArgumentsKeepSourcesOfDefaultPropertiesFile() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"), "sonar.sources=main.bal,modules\n",
+                StandardCharsets.UTF_8);
+
+        assertSourcesNotSet(scannerArguments(projectDir, Map.of()));
+    }
+
+    @Test
+    public void testScannerArgumentsKeepSourcesOfGivenPropertiesFile() throws IOException {
+        Path projectDir = projectDir();
+        Files.createDirectories(projectDir.resolve("conf dir"));
+        Files.writeString(projectDir.resolve(PROPERTIES_PATH), "sonar.sources = modules\n", StandardCharsets.UTF_8);
+
+        assertSourcesNotSet(scannerArguments(projectDir, Map.of("sonarProjectPropertiesPath", PROPERTIES_PATH)));
+    }
+
+    @Test
+    public void testScannerArgumentsKeepSourcesOfScannerJsonParams() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_SCANNER_JSON_PARAMS", "{\"sonar.sources\": \"modules\"}"));
+        plugin.init(context(false, Map.of()));
+
+        assertSourcesNotSet(plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR));
+    }
+
+    private static void assertSourcesNotSet(List<String> arguments) {
+        Assert.assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("-Dsonar.sources=")),
+                arguments.toString());
+        Assert.assertTrue(arguments.contains("-Dsonar.tests=."), arguments.toString());
+    }
+
     private static List<String> expectedArguments(String... arguments) {
-        List<String> expected = new ArrayList<>(List.of(EXCLUSIONS, "-Dsonar.tests=.",
+        List<String> expected = new ArrayList<>(List.of(EXCLUSIONS, "-Dsonar.sources=.", "-Dsonar.tests=.",
                 "-Dsonar.test.inclusions=" + TEST_DIRECTORIES, "-Dsonar.test.exclusions=" + NON_BALLERINA_FILES));
         expected.addAll(List.of(arguments));
         return expected;
