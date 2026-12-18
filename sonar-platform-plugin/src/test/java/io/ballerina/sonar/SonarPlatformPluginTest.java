@@ -375,13 +375,26 @@ public class SonarPlatformPluginTest {
     }
 
     private static void assertSourcesNotSet(List<String> arguments) {
-        Assert.assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("-Dsonar.sources=")),
-                arguments.toString());
+        Assert.assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("-Dsonar.sources=")
+                || argument.startsWith("-Dsonar.inclusions=")), arguments.toString());
         Assert.assertTrue(arguments.contains("-Dsonar.tests=."), arguments.toString());
     }
 
+    @Test
+    public void testScannerArgumentsKeepConfiguredInclusions() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"), "sonar.inclusions=**/*.bal,**/*.sql\n",
+                StandardCharsets.UTF_8);
+
+        List<String> arguments = scannerArguments(projectDir, Map.of());
+        Assert.assertTrue(arguments.contains("-Dsonar.sources=."), arguments.toString());
+        Assert.assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("-Dsonar.inclusions=")),
+                arguments.toString());
+    }
+
     private static List<String> expectedArguments(String... arguments) {
-        List<String> expected = new ArrayList<>(List.of(EXCLUSIONS, "-Dsonar.sources=.", "-Dsonar.tests=.",
+        List<String> expected = new ArrayList<>(List.of(EXCLUSIONS, "-Dsonar.sources=.",
+                "-Dsonar.inclusions=**/*.bal", "-Dsonar.tests=.",
                 "-Dsonar.test.inclusions=" + TEST_DIRECTORIES, "-Dsonar.test.exclusions=" + NON_BALLERINA_FILES));
         expected.addAll(List.of(arguments));
         return expected;
@@ -485,9 +498,25 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
-    public void testServerErrorFallsBack() throws IOException {
-        String err = uncheckedReportTarget(Map.of("SONAR_HOST_URL", statusServer(500, "").url()));
+    public void testServerErrorFallsBackAfterRetry() throws IOException {
+        FakeSonarServer server = statusServer(500, "");
+        String err = uncheckedReportTarget(Map.of("SONAR_HOST_URL", server.url()));
         Assert.assertTrue(err.contains("HTTP 500"), err);
+        Assert.assertEquals(server.requests().size(), 2);
+    }
+
+    @Test
+    public void testServerErrorRetriedOnce() throws IOException {
+        FakeSonarServer server = FakeSonarServer.start(BALLERINA_SERVER, 503, 200);
+        servers.add(server);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                Map.of("SONAR_HOST_URL", server.url()));
+        plugin.init(context(false, Map.of()));
+
+        CapturedStreams streams = capture(() -> Assert.assertEquals(plugin.reportTarget(System.err),
+                SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR));
+        Assert.assertEquals(streams.err(), "");
+        Assert.assertEquals(server.requests().size(), 2);
     }
 
     @Test
@@ -530,7 +559,6 @@ public class SonarPlatformPluginTest {
                 + "https://");
     }
 
-    // Asserts that a server that cannot be checked gives the target every server accepts, and returns the warning
     private String uncheckedReportTarget(Map<String, String> environment) throws IOException {
         SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(), environment);
         plugin.init(context(false, Map.of()));
@@ -540,6 +568,7 @@ public class SonarPlatformPluginTest {
         Assert.assertTrue(streams.err().startsWith("WARNING: unable to check whether the SonarQube server at "),
                 streams.err());
         Assert.assertTrue(streams.err().contains("useSarifHandoff = true"), streams.err());
+        Assert.assertTrue(streams.err().contains("closes its open Ballerina issues"), streams.err());
         return streams.err();
     }
 
@@ -839,7 +868,6 @@ public class SonarPlatformPluginTest {
             return Files.readAllLines(argumentsFile, StandardCharsets.UTF_8);
         }
 
-        // Returns the report given in the argument with the prefix, which is in a directory of its own in tempDir
         Path report(String prefix) throws IOException {
             String argument = arguments().stream().filter(text -> text.startsWith(prefix)).findFirst()
                     .orElseThrow(() -> new AssertionError("No argument starts with " + prefix));
@@ -853,7 +881,6 @@ public class SonarPlatformPluginTest {
             return handedOffDir.resolve(report.getFileName());
         }
 
-        // The project holds only the given files, and the reports are deleted
         void assertLeftNothing(String... projectFiles) throws IOException {
             try (Stream<Path> entries = Files.list(projectDir)) {
                 Assert.assertEquals(entries.map(path -> projectDir.relativize(path).toString()).sorted().toList(),

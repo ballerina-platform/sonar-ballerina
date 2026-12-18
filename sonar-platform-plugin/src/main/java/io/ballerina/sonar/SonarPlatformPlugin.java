@@ -77,6 +77,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     static final String USE_SARIF_HANDOFF_ARG = "useSarifHandoff";
     private static final String DEFAULT_PROPERTIES_FILE = "sonar-project.properties";
     private static final String SOURCES = "sonar.sources";
+    private static final String INCLUSIONS = "sonar.inclusions";
     private static final String HOST_URL = "sonar.host.url";
     private static final String TOKEN = "sonar.token";
     private static final String LEGACY_TOKEN = "sonar.login";
@@ -147,10 +148,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         Path handoffDir = createHandoffDirectory();
         try {
             if (windows && target != ReportTarget.BALLERINA_SENSOR && handoffDir.toString().indexOf(',') >= 0) {
-                // The path would need CSV quotes in sonar.sarifReportPaths, which cmd cannot pass on safely
                 throw new IllegalStateException("Unable to pass the SARIF report to SonarScanner from the temporary "
-                        + "directory " + handoffDir + ", as its path has a comma. Set the TEMP environment variable "
-                        + "to a directory whose path has no comma.");
+                        + "directory " + handoffDir + ", as its path has a comma. Set the TMP and TEMP environment "
+                        + "variables to a directory whose path has no comma.");
             }
             Path report = saveReport(issues, handoffDir);
             if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
@@ -199,7 +199,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         if (check instanceof SonarServer.PluginCheck.Unknown unknown) {
             log.println("WARNING: unable to check whether the SonarQube server at " + hostUrl + " has the "
                     + "Ballerina plugin: " + unknown.reason() + ". Sonar's SARIF import reports the Ballerina issues "
-                    + "as external issues, which the Ballerina quality profile does not apply to. Set "
+                    + "as external issues, which the Ballerina quality profile does not apply to. If the server has "
+                    + "the Ballerina plugin, SonarQube closes its open Ballerina issues, with their assignments and "
+                    + "resolutions, and opens them again as new issues on the next run that reaches the plugin. Set "
                     + USE_SARIF_HANDOFF_ARG + " = true in the [[platform]] table of Scan.toml to use the SARIF "
                     + "import without this check.");
             return ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR;
@@ -237,8 +239,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     /**
      * Builds the arguments of the scanner. As {@code -D} arguments, they override any value in the properties file.
      * The package version in {@code Ballerina.toml} becomes {@code sonar.projectVersion}. The Ballerina test
-     * directories are indexed as test code, and left out of the main code, since a file cannot be both. The whole
-     * project is the main code, unless the user has set {@code sonar.sources}.
+     * directories are indexed as test code, and left out of the main code, since a file cannot be both. The Ballerina
+     * files of the whole project are the main code, unless the user has set {@code sonar.sources}, or
+     * {@code sonar.inclusions} to choose other files.
      *
      * @param report the SARIF report of the issues found
      * @param target where the report goes
@@ -249,6 +252,9 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         scannerArguments.add("-Dsonar.exclusions=" + NON_BALLERINA_FILES + "," + TEST_DIRECTORIES);
         if (configured(SOURCES).isEmpty()) {
             scannerArguments.add("-D" + SOURCES + "=.");
+            if (configured(INCLUSIONS).isEmpty()) {
+                scannerArguments.add("-D" + INCLUSIONS + "=**/*.bal");
+            }
         }
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
@@ -539,7 +545,6 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         return properties;
     }
 
-    // The empty legacy report is saved beside the SARIF report, so it is deleted with it
     private static Path emptyLegacyReport(Path report) {
         return report.resolveSibling(EMPTY_LEGACY_REPORT_FILE);
     }
@@ -574,7 +579,6 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
     }
 
-    // A file that cannot be deleted only warns, so that it does not hide the result of SonarScanner
     private static void deleteHandoffDirectory(Path handoffDir, PrintStream log) {
         try (Stream<Path> paths = Files.walk(handoffDir)) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {

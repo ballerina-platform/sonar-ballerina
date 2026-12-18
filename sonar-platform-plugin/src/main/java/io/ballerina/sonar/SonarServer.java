@@ -30,6 +30,7 @@ import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -54,6 +55,7 @@ class SonarServer {
     private static final String SONARCLOUD_HOST = "sonarcloud.io";
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration RETRY_DELAY = Duration.ofSeconds(1);
 
     // Redirects are not followed, since JDK 17 and 21 send the Authorization header on to another host
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -126,12 +128,11 @@ class SonarServer {
                 .encodeToString((value + ":").getBytes(StandardCharsets.UTF_8))));
         HttpResponse<String> response;
         try {
-            response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            response = sendWithRetry(request.build());
         } catch (IOException ex) {
             return new PluginCheck.Unknown("the request to " + pluginsUri + " failed: " + describe(ex));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            // A cancelled scan must not go on to run SonarScanner
             throw new IllegalStateException("The request to " + pluginsUri + " was interrupted", ex);
         }
         int status = response.statusCode();
@@ -163,6 +164,28 @@ class SonarServer {
                     + "read: '" + versionText + "'");
         }
         return new PluginCheck.Installed(versionText);
+    }
+
+    // A failed check reports the issues under other rule keys, so a failure that may pass on retry is tried again;
+    // a timeout is not, as it already waited long
+    private HttpResponse<String> sendWithRetry(HttpRequest request) throws IOException, InterruptedException {
+        try {
+            HttpResponse<String> response = send(request);
+            if (response.statusCode() < 500) {
+                return response;
+            }
+        } catch (HttpTimeoutException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            Thread.sleep(RETRY_DELAY.toMillis());
+            return send(request);
+        }
+        Thread.sleep(RETRY_DELAY.toMillis());
+        return send(request);
+    }
+
+    private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     /**

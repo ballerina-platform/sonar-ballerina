@@ -157,7 +157,6 @@ final class SarifWriter {
             ruleObject.addProperty("helpUri", rule.helpUri());
         }
         ruleObject.add("shortDescription", text(rule.description()));
-        // Sonar's SARIF import describes a rule only by its full description
         ruleObject.add("fullDescription", text(rule.details() != null ? rule.details() : rule.description()));
         JsonObject defaultConfiguration = new JsonObject();
         defaultConfiguration.addProperty("level", level(rule));
