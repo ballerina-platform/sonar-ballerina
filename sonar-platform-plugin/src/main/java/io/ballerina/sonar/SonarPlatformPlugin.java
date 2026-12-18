@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -47,6 +48,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -77,6 +81,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     static final String USE_SARIF_HANDOFF_ARG = "useSarifHandoff";
     private static final String DEFAULT_PROPERTIES_FILE = "sonar-project.properties";
     private static final String SOURCES = "sonar.sources";
+    private static final Duration STOP_TIMEOUT = Duration.ofSeconds(10);
     private static final String INCLUSIONS = "sonar.inclusions";
     private static final String HOST_URL = "sonar.host.url";
     private static final String TOKEN = "sonar.token";
@@ -310,12 +315,35 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                         + "; see its output above for the cause");
             }
         } catch (IOException ex) {
-            process.destroy();
+            stopScanner(process);
             throw new RuntimeException(ex);
         } catch (InterruptedException ex) {
-            process.destroy();
+            stopScanner(process);
             Thread.currentThread().interrupt();
             throw new RuntimeException(ex);
+        }
+    }
+
+    static void stopScanner(Process process) {
+        List<ProcessHandle> processes = new ArrayList<>(process.descendants().toList());
+        processes.add(process.toHandle());
+        processes.forEach(ProcessHandle::destroy);
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (ProcessHandle handle : processes) {
+                try {
+                    handle.onExit().get(STOP_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                } catch (TimeoutException | ExecutionException ex) {
+                    handle.destroyForcibly();
+                } catch (InterruptedException ex) {
+                    interrupted = true;
+                    handle.destroyForcibly();
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 

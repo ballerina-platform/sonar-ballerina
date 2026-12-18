@@ -162,6 +162,9 @@ final class SarifWriter {
         defaultConfiguration.addProperty("level", level(rule));
         ruleObject.add("defaultConfiguration", defaultConfiguration);
         JsonObject properties = new JsonObject();
+        if (rule.name() != null && !rule.name().equals(rule.description())) {
+            properties.addProperty("name", rule.name());
+        }
         properties.addProperty("ruleKind", rule.kind().toString());
         properties.addProperty("source", issue.source().toString());
         // The SARIF level loses severities, such as BLOCKER, so the sensor reads the Sonar severity from here

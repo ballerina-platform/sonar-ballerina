@@ -169,7 +169,8 @@ public class SarifWriterTest {
                 "Avoid checkpanic");
         Assert.assertEquals(ruleObject.getAsJsonObject("fullDescription").get("text").getAsString(),
                 "`checkpanic` panics on an error.");
-        Assert.assertFalse(ruleObject.getAsJsonObject("properties").has("name"));
+        Assert.assertEquals(ruleObject.getAsJsonObject("properties").get("name").getAsString(),
+                "`checkpanic` should not be used");
     }
 
     @Test

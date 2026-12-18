@@ -299,6 +299,36 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testStopScannerStopsItsDescendants() throws IOException, InterruptedException {
+        List<String> command = SystemUtils.IS_OS_WINDOWS
+                ? List.of("cmd.exe", "/d", "/c", "ping -n 60 127.0.0.1 > nul")
+                : List.of("sh", "-c", "sleep 60; :");
+        Process process = new ProcessBuilder(command).start();
+        List<ProcessHandle> descendants = List.of();
+        for (int i = 0; i < 50 && descendants.isEmpty(); i++) {
+            Thread.sleep(100);
+            descendants = process.descendants().toList();
+        }
+        Assert.assertFalse(descendants.isEmpty());
+
+        SonarPlatformPlugin.stopScanner(process);
+        Assert.assertFalse(process.isAlive());
+        Assert.assertTrue(descendants.stream().noneMatch(ProcessHandle::isAlive), descendants.toString());
+    }
+
+    @Test
+    public void testStopScannerKeepsInterruptStatus() throws IOException {
+        Process process = new ProcessBuilder(SystemUtils.IS_OS_WINDOWS
+                ? List.of("cmd.exe", "/d", "/c", "ping -n 60 127.0.0.1 > nul")
+                : List.of("sleep", "60")).start();
+
+        Thread.currentThread().interrupt();
+        SonarPlatformPlugin.stopScanner(process);
+        Assert.assertTrue(Thread.interrupted());
+        Assert.assertFalse(process.isAlive());
+    }
+
+    @Test
     public void testScannerArgumentsUsePackageVersion() throws IOException {
         Path projectDir = projectDir();
         writeBallerinaToml(projectDir, "2.3.0");
