@@ -31,7 +31,7 @@ import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * A local HTTP server that answers every request with the same status and body, and records the requests.
+ * A local HTTP server that answers every request with the same body, and records the requests.
  */
 final class FakeSonarServer implements AutoCloseable {
     private final HttpServer server;
@@ -39,10 +39,11 @@ final class FakeSonarServer implements AutoCloseable {
     private final List<String> authorizations = new CopyOnWriteArrayList<>();
     private boolean closed;
 
-    private FakeSonarServer(int status, String body, Map<String, String> headers) throws IOException {
+    private FakeSonarServer(String body, Map<String, String> headers, int... statuses) throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
             requests.add(exchange.getRequestURI().getPath());
+            int status = statuses[Math.min(requests.size(), statuses.length) - 1];
             authorizations.add(Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst("Authorization"),
                     ""));
             headers.forEach((name, value) -> exchange.getResponseHeaders().add(name, value));
@@ -56,11 +57,16 @@ final class FakeSonarServer implements AutoCloseable {
     }
 
     static FakeSonarServer start(int status, String body) throws IOException {
-        return new FakeSonarServer(status, body, Map.of());
+        return new FakeSonarServer(body, Map.of(), status);
+    }
+
+    // Answers the requests with the given statuses in turn, and every later request with the last one
+    static FakeSonarServer start(String body, int... statuses) throws IOException {
+        return new FakeSonarServer(body, Map.of(), statuses);
     }
 
     static FakeSonarServer start(int status, String body, Map<String, String> headers) throws IOException {
-        return new FakeSonarServer(status, body, headers);
+        return new FakeSonarServer(body, headers, status);
     }
 
     String url() {

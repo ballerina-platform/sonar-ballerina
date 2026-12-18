@@ -123,11 +123,12 @@ public class BallerinaSensorTest extends AbstractSensorTest {
                     "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
                       {"id": "ballerina:1", "shortDescription": {"text": "Avoid checkpanic"},
                        "properties": {"ruleKind": "CODE_SMELL", "source": "BUILT_IN"}},
-                      {"id": "exampleOrg/example:1", "shortDescription": {"text": "Avoid <this>"},
+                      {"id": "exampleOrg/example:1", "name": "Example rule",
+                       "shortDescription": {"text": "Avoid <this>"},
                        "fullDescription": {"text": "Avoid <this> & that"},
                        "helpUri": "https://example.com/rules/1",
                        "defaultConfiguration": {"level": "error"},
-                       "properties": {"name": "Example rule", "ruleKind": "BUG", "source": "EXTERNAL"}}
+                       "properties": {"ruleKind": "BUG", "source": "EXTERNAL"}}
                     ]}},
                     "originalUriBaseIds": {"%SRCROOT%": {"uri": "__root__"}},
                     "results": [
@@ -327,7 +328,7 @@ public class BallerinaSensorTest extends AbstractSensorTest {
                   "version": "2.1.0",
                   "runs": [{
                     "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
-                      {"id": "exampleOrg/example:1", "shortDescription": {"text": ""},
+                      {"id": "exampleOrg/example:1", "name": "", "shortDescription": {"text": ""},
                        "defaultConfiguration": {"level": "error"},
                        "properties": {"name": " ", "ruleKind": "BUG", "source": "EXTERNAL",
                                       "severity": "BLOCKER"}}
@@ -356,6 +357,48 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         List<ExternalIssue> externalIssues = context.allExternalIssues().stream().toList();
         Assert.assertEquals(externalIssues.size(), 1);
         Assert.assertEquals(externalIssues.get(0).primaryLocation().message(), "exampleOrg/example:1");
+    }
+
+    @Test(description = "Test that the name of a rule is preferred over the name in its properties, which the "
+            + "platform plugin of 1.0.0-alpha.1 writes and which is still read, and that the short description is the "
+            + "last fallback before the rule ID")
+    void testSarifReportRuleNameSources() throws IOException {
+        Path projectDir = project();
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {
+                  "version": "2.1.0",
+                  "runs": [{
+                    "tool": {"driver": {"name": "Ballerina Scan Tool", "rules": [
+                      {"id": "exampleOrg/example:1", "name": "Name", "shortDescription": {"text": "Description"},
+                       "properties": {"name": "Legacy name", "ruleKind": "BUG", "source": "EXTERNAL"}},
+                      {"id": "exampleOrg/example:2", "shortDescription": {"text": "Description"},
+                       "properties": {"name": "Legacy name", "ruleKind": "BUG", "source": "EXTERNAL"}},
+                      {"id": "exampleOrg/example:3", "shortDescription": {"text": "Description"},
+                       "properties": {"ruleKind": "BUG", "source": "EXTERNAL"}}
+                    ]}},
+                    "results": [
+                      {"ruleId": "exampleOrg/example:1", "ruleIndex": 0, "message": {"text": "Issue"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "exampleOrg/example:2", "ruleIndex": 1, "message": {"text": "Issue"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]},
+                      {"ruleId": "exampleOrg/example:3", "ruleIndex": 2, "message": {"text": "Issue"},
+                       "locations": [{"physicalLocation": {"artifactLocation": {"uri": "main.bal"},
+                         "region": {"startLine": 17}}}]}
+                    ]
+                  }]
+                }
+                """, StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        Map<String, String> names = context.allAdHocRules().stream()
+                .collect(Collectors.toMap(AdHocRule::ruleId, AdHocRule::name));
+        Assert.assertEquals(names, Map.of("exampleOrg/example:1", "Name", "exampleOrg/example:2", "Legacy name",
+                "exampleOrg/example:3", "Description"));
     }
 
     @Test(description = "Test that a base under an opaque URI resolves against the base directory, and that a "

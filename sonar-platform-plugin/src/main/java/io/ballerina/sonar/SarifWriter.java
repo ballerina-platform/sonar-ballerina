@@ -49,20 +49,56 @@ final class SarifWriter {
     }
 
     /**
-     * An issue to write: its rule, where the rule comes from, and where the issue is.
+     * An issue to write: its rule, where the rule comes from, where the issue is, and its text.
      *
      * @param rule      the rule
      * @param source    whether the rule is a core rule or an analyzer's
      * @param filePath  the path of the file the issue is in
      * @param lineRange the 0-based range of the issue
+     * @param text      the message and hint of the issue, or {@code null} when it has no message or the scan tool
+     *                  cannot give one, in which case the rule's name is written instead
      */
-    record Entry(Rule rule, Source source, String filePath, LineRange lineRange) {
+    record Entry(Rule rule, Source source, String filePath, LineRange lineRange, String text) {
+
+        Entry(Rule rule, Source source, String filePath, LineRange lineRange) {
+            this(rule, source, filePath, lineRange, null);
+        }
 
         static Entry of(Issue issue) {
             String filePath = issue instanceof IssueImpl issueImpl
                     ? issueImpl.filePath() : issue.location().lineRange().fileName();
-            return new Entry(issue.rule(), issue.source(), filePath, issue.location().lineRange());
+            return new Entry(issue.rule(), issue.source(), filePath, issue.location().lineRange(),
+                    issueText(issue));
         }
+    }
+
+    static String issueText(Issue issue) {
+        try {
+            return issueText(issue.message(), issue.hint());
+        } catch (NoSuchMethodError | AbstractMethodError ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Returns the text of an issue as the reports of the scan tool give it: its message, then its hint, after a
+     * space. A period ends the message when the hint follows it and it has no closing punctuation.
+     *
+     * @param message the message of the issue, if any
+     * @param hint    the hint of the issue, if any
+     * @return the text, or {@code null} without a message
+     */
+    static String issueText(String message, String hint) {
+        if (message == null || message.isBlank()) {
+            return null;
+        }
+        String strippedMessage = message.strip();
+        if (hint == null || hint.isBlank()) {
+            return strippedMessage;
+        }
+        boolean isClosed = strippedMessage.endsWith(".") || strippedMessage.endsWith("!")
+                || strippedMessage.endsWith("?");
+        return strippedMessage + (isClosed ? " " : ". ") + hint.strip();
     }
 
     static List<Entry> entries(List<Issue> issues) {
@@ -116,13 +152,12 @@ final class SarifWriter {
         Rule rule = issue.rule();
         JsonObject ruleObject = new JsonObject();
         ruleObject.addProperty("id", rule.id());
+        ruleObject.addProperty("name", rule.name() != null ? rule.name() : rule.description());
         if (rule.helpUri() != null) {
             ruleObject.addProperty("helpUri", rule.helpUri());
         }
         ruleObject.add("shortDescription", text(rule.description()));
-        if (rule.details() != null && !rule.details().equals(rule.description())) {
-            ruleObject.add("fullDescription", text(rule.details()));
-        }
+        ruleObject.add("fullDescription", text(rule.details() != null ? rule.details() : rule.description()));
         JsonObject defaultConfiguration = new JsonObject();
         defaultConfiguration.addProperty("level", level(rule));
         ruleObject.add("defaultConfiguration", defaultConfiguration);
@@ -144,8 +179,7 @@ final class SarifWriter {
         result.addProperty("ruleId", rule.id());
         result.addProperty("ruleIndex", ruleIndex);
         result.addProperty("level", level(rule));
-        // SonarQube shows the message as the issue's title, so it is the rule's short name
-        result.add("message", text(rule.name()));
+        result.add("message", text(issue.text() != null ? issue.text() : rule.name()));
 
         JsonObject artifactLocation = new JsonObject();
         artifactLocation.addProperty("uri", root.resolve(issue.filePath()).normalize().toUri().toString());
