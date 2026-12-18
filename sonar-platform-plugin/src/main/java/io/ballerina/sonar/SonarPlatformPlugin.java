@@ -146,6 +146,12 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         ReportTarget target = reportTarget(log);
         Path handoffDir = createHandoffDirectory();
         try {
+            if (windows && target != ReportTarget.BALLERINA_SENSOR && handoffDir.toString().indexOf(',') >= 0) {
+                // The path would need CSV quotes in sonar.sarifReportPaths, which cmd cannot pass on safely
+                throw new IllegalStateException("Unable to pass the SARIF report to SonarScanner from the temporary "
+                        + "directory " + handoffDir + ", as its path has a comma. Set the TEMP environment variable "
+                        + "to a directory whose path has no comma.");
+            }
             Path report = saveReport(issues, handoffDir);
             if (target == ReportTarget.SARIF_IMPORT_BESIDE_LEGACY_SENSOR) {
                 saveEmptyLegacyReport(emptyLegacyReport(report));

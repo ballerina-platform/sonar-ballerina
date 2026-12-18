@@ -188,9 +188,8 @@ public class SarifWriterTest {
         Assert.assertNull(SarifWriter.issueText(" ", "Remove it."));
     }
 
-    // The plugin builds against scan-command 0.14.0, whose Issue has no message, as do the scan tools before 1.0.0
     @Test
-    public void testIssueWithoutMessageKeepsRuleName() {
+    public void testIssueWithoutOwnMessageUsesRuleText() {
         SarifWriter.Entry rule = TestIssues.entry("ballerina:1", "Avoid checkpanic", ROOT.resolve("main.bal"));
         Issue issue = new Issue() {
             @Override
@@ -220,7 +219,7 @@ public class SarifWriterTest {
         };
 
         SarifWriter.Entry entry = SarifWriter.Entry.of(issue);
-        Assert.assertNull(entry.text());
+        Assert.assertEquals(entry.text(), "Avoid checkpanic");
         JsonObject result = run(List.of(entry)).getAsJsonArray("results").get(0).getAsJsonObject();
         Assert.assertEquals(result.getAsJsonObject("message").get("text").getAsString(), "Avoid checkpanic");
     }

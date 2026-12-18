@@ -268,6 +268,37 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testOnScanOnWindowsRejectsTempDirectoryWithComma() throws IOException {
+        Path projectDir = projectDir();
+        Path tempDir = Files.createDirectory(projectDir().resolve("scan,cache"));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
+                serverEnvironment(SERVER_WITHOUT_BALLERINA), tempDir);
+        plugin.init(context(false, Map.of()));
+
+        CapturedStreams streams = capture(() -> {
+            IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                    () -> plugin.onScan(List.of()));
+            Assert.assertTrue(exception.getMessage().contains("has a comma"), exception.getMessage());
+        });
+        Assert.assertTrue(streams.err().contains("does not have the Ballerina plugin"), streams.err());
+        assertEmpty(tempDir);
+    }
+
+    @Test
+    public void testInterruptedServerCheckStopsScan() throws IOException {
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir(),
+                serverEnvironment(BALLERINA_SERVER));
+        plugin.init(context(false, Map.of()));
+
+        Thread.currentThread().interrupt();
+        try {
+            Assert.expectThrows(IllegalStateException.class, () -> plugin.reportTarget(System.err));
+        } finally {
+            Assert.assertTrue(Thread.interrupted());
+        }
+    }
+
+    @Test
     public void testScannerArgumentsUsePackageVersion() throws IOException {
         Path projectDir = projectDir();
         writeBallerinaToml(projectDir, "2.3.0");

@@ -98,7 +98,8 @@ class SonarServer {
      * @param token   the token to authenticate with, if any
      * @return the answer, which is {@link PluginCheck.Unknown} when the server cannot be asked; SonarScanner then
      *         reports a server it cannot reach or a token it cannot use
-     * @throws IllegalStateException when the URL of the server is not a valid http or https URL
+     * @throws IllegalStateException when the URL of the server is not a valid http or https URL, or the request is
+     *                               interrupted
      */
     PluginCheck ballerinaPlugin(String hostUrl, Optional<String> token) {
         URI host;
@@ -130,7 +131,8 @@ class SonarServer {
             return new PluginCheck.Unknown("the request to " + pluginsUri + " failed: " + describe(ex));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            return new PluginCheck.Unknown("the request to " + pluginsUri + " was interrupted");
+            // A cancelled scan must not go on to run SonarScanner
+            throw new IllegalStateException("The request to " + pluginsUri + " was interrupted", ex);
         }
         int status = response.statusCode();
         if (status == 401 || status == 403) {

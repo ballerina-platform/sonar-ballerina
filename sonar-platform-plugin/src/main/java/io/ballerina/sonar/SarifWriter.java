@@ -27,13 +27,11 @@ import io.ballerina.scan.Source;
 import io.ballerina.scan.internal.IssueImpl;
 import io.ballerina.tools.text.LineRange;
 
-import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Writes the issues of a scan as the SARIF 2.1 report that SonarScanner imports. Each rule says whether it is a core
@@ -46,9 +44,6 @@ final class SarifWriter {
     private static final String SARIF_VERSION = "2.1.0";
     private static final String SARIF_SCHEMA = "https://www.schemastore.org/schemas/json/sarif-2.1.0.json";
     private static final String TOOL_NAME = "Ballerina Scan Tool";
-    // Built against scan-command 0.14.0, which has neither; the scan tool that loads this plugin may have both
-    private static final Optional<Method> ISSUE_MESSAGE = issueMethod("message");
-    private static final Optional<Method> ISSUE_HINT = issueMethod("hint");
 
     private SarifWriter() {
     }
@@ -60,8 +55,8 @@ final class SarifWriter {
      * @param source    whether the rule is a core rule or an analyzer's
      * @param filePath  the path of the file the issue is in
      * @param lineRange the 0-based range of the issue
-     * @param text      the message and hint of the issue, or {@code null} when the scan tool gives neither, in which
-     *                  case the rule's name is written instead
+     * @param text      the message and hint of the issue, or {@code null} when it has no message, in which case the
+     *                  rule's name is written instead
      */
     record Entry(Rule rule, Source source, String filePath, LineRange lineRange, String text) {
 
@@ -73,7 +68,7 @@ final class SarifWriter {
             String filePath = issue instanceof IssueImpl issueImpl
                     ? issueImpl.filePath() : issue.location().lineRange().fileName();
             return new Entry(issue.rule(), issue.source(), filePath, issue.location().lineRange(),
-                    issueText(call(ISSUE_MESSAGE, issue), call(ISSUE_HINT, issue)));
+                    issueText(issue.message(), issue.hint()));
         }
     }
 
@@ -96,26 +91,6 @@ final class SarifWriter {
         boolean isClosed = strippedMessage.endsWith(".") || strippedMessage.endsWith("!")
                 || strippedMessage.endsWith("?");
         return strippedMessage + (isClosed ? " " : ". ") + hint.strip();
-    }
-
-    private static Optional<Method> issueMethod(String name) {
-        try {
-            Method method = Issue.class.getMethod(name);
-            return method.getReturnType() == String.class ? Optional.of(method) : Optional.empty();
-        } catch (NoSuchMethodException ex) {
-            return Optional.empty();
-        }
-    }
-
-    private static String call(Optional<Method> method, Issue issue) {
-        if (method.isEmpty()) {
-            return null;
-        }
-        try {
-            return (String) method.get().invoke(issue);
-        } catch (ReflectiveOperationException | RuntimeException ex) {
-            return null;
-        }
     }
 
     static List<Entry> entries(List<Issue> issues) {
