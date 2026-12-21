@@ -65,7 +65,7 @@ public class BallerinaRulesDefinitionTest {
         Assert.assertTrue(rule.securityStandards().containsAll(List.of("cwe:327", "cwe:780", "owaspTop10-2025:a4")),
                 rule.securityStandards().toString());
         Assert.assertEquals(rule.debtRemediationFunction().type(), DebtRemediationFunction.Type.CONSTANT_ISSUE);
-        Assert.assertEquals(rule.debtRemediationFunction().baseEffort(), "5min");
+        Assert.assertEquals(rule.debtRemediationFunction().baseEffort(), "20min");
         Assert.assertEquals(rule.status(), RuleStatus.READY);
         Assert.assertTrue(rule.tags().containsAll(List.of("cwe-327", "owasp-2025-a04")), rule.tags().toString());
         String htmlDescription = Objects.requireNonNullElse(rule.htmlDescription(), "");
@@ -73,7 +73,7 @@ public class BallerinaRulesDefinitionTest {
         Assert.assertEquals(rule.ruleDescriptionSections().stream().map(RuleDescriptionSection::getKey).toList(),
                 List.of("root_cause", "how_to_fix", "resources"));
         String howToFix = rule.ruleDescriptionSections().get(1).getHtmlContent();
-        Assert.assertTrue(howToFix.contains("<h3>AES Encryption</h3>"), howToFix);
+        Assert.assertTrue(howToFix.contains("AES: use GCM mode"), howToFix);
         Assert.assertTrue(howToFix.contains("data-diff-type=\"compliant\""), howToFix);
     }
 
