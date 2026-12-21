@@ -314,8 +314,8 @@ public class RuleGeneratorTest {
     @Test(description = "The API is asked for every rule up to the configured versions, which default to latest")
     void testRuleInfoUri() {
         URI defaults = RuleGenerator.getRuleInfoUri(Optional.empty(), Optional.of(" "));
-        Assert.assertEquals(defaults.getScheme(), "https");
-        Assert.assertEquals(defaults.getQuery(), "distribution=latest&scanToolVersion=latest&view=all");
+        Assert.assertEquals(defaults.toString(), "https://api.central.ballerina.io/2.0/docs/scan/rule-info"
+                + "?distribution=latest&scanToolVersion=latest&view=all");
         Assert.assertEquals(RuleGenerator.getRuleInfoUri(Optional.of(" 2201.13.0 "), Optional.of("0.14.0"))
                 .getRawQuery(), "distribution=2201.13.0&scanToolVersion=0.14.0&view=all");
         Assert.assertEquals(RuleGenerator.getRuleInfoUri(Optional.of("a&b"), Optional.empty()).getRawQuery(),
