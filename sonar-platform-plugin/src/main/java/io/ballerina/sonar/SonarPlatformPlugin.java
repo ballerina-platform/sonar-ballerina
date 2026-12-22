@@ -18,6 +18,7 @@
 package io.ballerina.sonar;
 
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import io.ballerina.scan.Issue;
@@ -97,6 +98,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String DEFAULT_HOST_URL = "http://localhost:9000";
     private static final String PATH_ENV = "PATH";
     private static final String PATH_EXTENSIONS_ENV = "PATHEXT";
+    private static final String NO_CURRENT_DIRECTORY_ENV = "NoDefaultCurrentDirectoryInExePath";
     private static final String DEFAULT_PATH_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
     private static final Path SCANNER_PROPERTIES_FILE = Path.of("conf", "sonar-scanner.properties");
     private static final Pattern PLAIN_COMMAND_NAME = Pattern.compile("[A-Za-z0-9._-]+");
@@ -170,6 +172,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                     .directory(projectDir.toFile())
                     .redirectErrorStream(true)
                     .redirectInput(ProcessBuilder.Redirect.INHERIT);
+            scannerJsonParams().ifPresent(json -> processBuilder.environment().put(JSON_PARAMS_ENV, json));
             runScanner(processBuilder, log);
         } finally {
             deleteHandoffDirectory(handoffDir, log);
@@ -258,7 +261,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
      */
     List<String> scannerArguments(Path report, ReportTarget target) {
         List<String> scannerArguments = new ArrayList<>();
-        scannerArguments.add(exclusionsArgument(EXCLUSIONS, NON_BALLERINA_FILES + "," + TEST_DIRECTORIES));
+        addExclusions(scannerArguments, EXCLUSIONS);
         if (configured(SOURCES).isEmpty()) {
             scannerArguments.add("-D" + SOURCES + "=.");
             if (configured(INCLUSIONS).isEmpty()) {
@@ -267,7 +270,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
-        scannerArguments.add(exclusionsArgument(TEST_EXCLUSIONS, NON_BALLERINA_FILES));
+        addExclusions(scannerArguments, TEST_EXCLUSIONS);
         if (target == ReportTarget.BALLERINA_SENSOR) {
             scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
         } else {
@@ -291,9 +294,50 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         return scannerArguments;
     }
 
-    private String exclusionsArgument(String property, String defaults) {
-        String exclusions = configured(property).map(value -> defaults + "," + value.trim()).orElse(defaults);
-        return "-D" + property + "=" + exclusions;
+    private void addExclusions(List<String> scannerArguments, String property) {
+        String exclusions = exclusions(property);
+        if (!changedByCmd(exclusions)) {
+            scannerArguments.add("-D" + property + "=" + exclusions);
+        }
+    }
+
+    private String exclusions(String property) {
+        String defaults = EXCLUSIONS.equals(property)
+                ? NON_BALLERINA_FILES + "," + TEST_DIRECTORIES : NON_BALLERINA_FILES;
+        return configured(property).map(value -> defaults + "," + value.trim()).orElse(defaults);
+    }
+
+    // cmd cannot take a double quote in a quoted argument, and expands %NAME% in one
+    private boolean changedByCmd(String value) {
+        return windows && (value.indexOf('"') >= 0 || value.indexOf('%') >= 0);
+    }
+
+    /**
+     * Returns the {@code SONAR_SCANNER_JSON_PARAMS} to run the scanner with, when there are exclusions that
+     * {@code cmd} would change on the command line. They are added to the parameters already set, which SonarScanner
+     * reads from {@code SONARQUBE_SCANNER_PARAMS} only when {@code SONAR_SCANNER_JSON_PARAMS} is not set.
+     */
+    Optional<String> scannerJsonParams() {
+        List<String> properties = Stream.of(EXCLUSIONS, TEST_EXCLUSIONS)
+                .filter(property -> changedByCmd(exclusions(property)))
+                .toList();
+        if (properties.isEmpty()) {
+            return Optional.empty();
+        }
+        String json = Stream.of(JSON_PARAMS_ENV, LEGACY_JSON_PARAMS_ENV)
+                .map(environment::get)
+                .filter(value -> value != null && !value.isBlank())
+                .findFirst()
+                .orElse("{}");
+        JsonObject params;
+        try {
+            params = JsonParser.parseString(json).getAsJsonObject();
+        } catch (JsonParseException | IllegalStateException ex) {
+            // SonarScanner reports a value that is not a JSON object when it starts
+            return Optional.empty();
+        }
+        properties.forEach(property -> params.addProperty(property, exclusions(property)));
+        return Optional.of(params.toString());
     }
 
     static String csvField(String value) {
@@ -541,7 +585,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
             candidates.add(projectDir.resolve(scannerPath));
         } else {
             List<String> extensions = windows ? pathExtensions() : List.of("");
-            if (windows) {
+            if (windows && !environmentHasIgnoringCase(NO_CURRENT_DIRECTORY_ENV)) {
                 extensions.forEach(extension -> candidates.add(projectDir.resolve(scanner + extension)));
             }
             for (String directory : environmentIgnoringCase(PATH_ENV).split(File.pathSeparator)) {
@@ -585,6 +629,10 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                 .map(Map.Entry::getValue)
                 .findFirst()
                 .orElse("");
+    }
+
+    private boolean environmentHasIgnoringCase(String name) {
+        return environment.keySet().stream().anyMatch(name::equalsIgnoreCase);
     }
 
     private static Properties loadProperties(Path propertiesFile) {

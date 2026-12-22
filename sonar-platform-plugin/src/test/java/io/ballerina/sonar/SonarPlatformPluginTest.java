@@ -307,6 +307,21 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testScannerInCurrentDirectorySkippedWhenCmdSkipsIt() throws IOException {
+        Path projectDir = projectDir();
+        Files.createFile(projectDir.resolve("sonar-scanner.bat"));
+        Path scanner = Files.createFile(projectDir().resolve("sonar-scanner.bat"));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
+                Map.of("NODEFAULTCURRENTDIRECTORYINEXEPATH", "1", "Path", scanner.getParent().toString()));
+        Assert.assertEquals(plugin.scannerExecutable().orElseThrow(), scanner.toRealPath());
+
+        SonarPlatformPlugin currentDirectoryOnPath = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
+                Map.of("NoDefaultCurrentDirectoryInExePath", "1", "Path", "."));
+        Assert.assertEquals(currentDirectoryOnPath.scannerExecutable().orElseThrow(),
+                projectDir.resolve("sonar-scanner.bat").toRealPath());
+    }
+
+    @Test
     public void testOnScanOnWindowsRejectsTempDirectoryWithComma() throws IOException {
         Path projectDir = projectDir();
         Path tempDir = Files.createDirectory(projectDir().resolve("scan,cache"));
@@ -485,6 +500,45 @@ public class SonarPlatformPluginTest {
 
         List<String> arguments = plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR);
         Assert.assertTrue(arguments.contains(EXCLUSIONS + ",generated/**"), arguments.toString());
+    }
+
+    @Test
+    public void testExclusionsCmdWouldChangeArePassedAsJsonParams() throws IOException {
+        for (String exclusion : List.of("\"generated,code/**\"", "%TEMP%/**")) {
+            Path projectDir = projectDir();
+            Files.writeString(projectDir.resolve("sonar-project.properties"),
+                    "sonar.exclusions=" + exclusion + "\n", StandardCharsets.UTF_8);
+            for (String variable : List.of("SONAR_SCANNER_JSON_PARAMS", "SONARQUBE_SCANNER_PARAMS")) {
+                SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
+                        Map.of(variable, "{\"sonar.projectKey\": \"key\"}"));
+                plugin.init(context(false, Map.of()));
+
+                List<String> arguments =
+                        plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR);
+                Assert.assertTrue(arguments.stream().noneMatch(text -> text.startsWith("-Dsonar.exclusions=")),
+                        arguments.toString());
+                Assert.assertTrue(arguments.contains("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES),
+                        arguments.toString());
+                JsonObject params = JsonParser.parseString(plugin.scannerJsonParams().orElseThrow()).getAsJsonObject();
+                Assert.assertEquals(params.get("sonar.projectKey").getAsString(), "key");
+                Assert.assertEquals("-Dsonar.exclusions=" + params.get("sonar.exclusions").getAsString(),
+                        EXCLUSIONS + "," + exclusion);
+                Assert.assertEquals(params.size(), 2);
+            }
+        }
+    }
+
+    @Test
+    public void testExclusionsPassedAsArgumentsOnUnix() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.exclusions=\"generated,code/**\"\n", StandardCharsets.UTF_8);
+
+        Assert.assertTrue(scannerArguments(projectDir, Map.of())
+                .contains(EXCLUSIONS + ",\"generated,code/**\""));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir, Map.of());
+        plugin.init(context(false, Map.of()));
+        Assert.assertTrue(plugin.scannerJsonParams().isEmpty());
     }
 
     private static List<String> expectedArguments(String... arguments) {
