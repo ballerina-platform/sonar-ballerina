@@ -4,7 +4,7 @@ All notable changes to the SonarQube Ballerina plugins are documented in this fi
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The section of a version is published as the notes of its GitHub release, and of its pre-releases.
 
-## [1.0.0] - YYYY-MM-DD
+## [1.0.0] - 2026-12-22
 
 Works with scan tool 1.0.0 on Ballerina 2201.12.x, and scan tool 1.1.0 on Ballerina 2201.13.2 or later. See [Upgrading from 0.4.0](https://github.com/ballerina-platform/sonar-ballerina#upgrading-from-040).
 
