@@ -36,6 +36,10 @@ public abstract class AbstractSensorTest {
     protected final Path testResources = Paths.get("src", "test", "resources", "test-resources");
 
     protected InputFile createInputFileFromPath(Path projectDir, String relativePath) {
+        return createInputFileFromPath(projectDir, relativePath, InputFile.Type.MAIN);
+    }
+
+    protected InputFile createInputFileFromPath(Path projectDir, String relativePath, InputFile.Type type) {
         Path balFilePath = projectDir.resolve(relativePath);
 
         String fileContent;
@@ -47,7 +51,7 @@ public abstract class AbstractSensorTest {
 
         return TestInputFileBuilder.create("moduleKey", relativePath)
                 .setModuleBaseDir(projectDir)
-                .setType(InputFile.Type.MAIN)
+                .setType(type)
                 .setLanguage(language().getKey())
                 .setCharset(StandardCharsets.UTF_8)
                 .setContents(fileContent)

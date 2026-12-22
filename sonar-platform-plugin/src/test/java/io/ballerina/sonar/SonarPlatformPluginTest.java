@@ -268,6 +268,45 @@ public class SonarPlatformPluginTest {
     }
 
     @Test
+    public void testOnScanOnWindowsFailsWithoutScanner() throws IOException {
+        Path projectDir = projectDir();
+        Path tempDir = projectDir();
+        Path bin = Files.createDirectory(projectDir().resolve("bin"));
+        Files.createFile(bin.resolve("sonar-scanner"));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
+                Map.of("SONAR_HOST_URL", server(BALLERINA_SERVER).url(), "Path", bin.toString()), tempDir);
+        plugin.init(context(false, Map.of()));
+
+        IllegalStateException exception = Assert.expectThrows(IllegalStateException.class,
+                () -> plugin.onScan(List.of()));
+        Assert.assertTrue(exception.getMessage().startsWith("Unable to run sonar-scanner, which must be on the "
+                + "PATH: "), exception.getMessage());
+        assertEmpty(projectDir);
+        assertEmpty(tempDir);
+    }
+
+    @Test
+    public void testScannerFoundOnWindows() throws IOException {
+        Path bin = Files.createDirectory(projectDir().resolve("bin"));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir(),
+                Map.of("Path", "\"" + bin + "\"", "PathExt", ".exe;.bat"));
+        Files.createFile(bin.resolve("sonar-scanner.cmd"));
+        Assert.assertTrue(plugin.scannerExecutable().isEmpty());
+
+        Files.createFile(bin.resolve("sonar-scanner.bat"));
+        Assert.assertEquals(plugin.scannerExecutable().orElseThrow(), bin.resolve("sonar-scanner.bat").toRealPath());
+    }
+
+    @Test
+    public void testScannerFoundInDirectoryCmdRunsIn() throws IOException {
+        Path projectDir = projectDir();
+        Path scanner = Files.createFile(projectDir.resolve("sonar-scanner.bat"));
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir, Map.of());
+
+        Assert.assertEquals(plugin.scannerExecutable().orElseThrow(), scanner.toRealPath());
+    }
+
+    @Test
     public void testOnScanOnWindowsRejectsTempDirectoryWithComma() throws IOException {
         Path projectDir = projectDir();
         Path tempDir = Files.createDirectory(projectDir().resolve("scan,cache"));
@@ -420,6 +459,32 @@ public class SonarPlatformPluginTest {
         Assert.assertTrue(arguments.contains("-Dsonar.sources=."), arguments.toString());
         Assert.assertTrue(arguments.stream().noneMatch(argument -> argument.startsWith("-Dsonar.inclusions=")),
                 arguments.toString());
+    }
+
+    @Test
+    public void testScannerArgumentsAddExclusionsOfPropertiesFile() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"),
+                "sonar.exclusions=utils.bal,generated/**\nsonar.test.exclusions=tests/data/**\n",
+                StandardCharsets.UTF_8);
+
+        List<String> arguments = scannerArguments(projectDir, Map.of());
+        Assert.assertTrue(arguments.contains(EXCLUSIONS + ",utils.bal,generated/**"), arguments.toString());
+        Assert.assertTrue(arguments.contains("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES + ",tests/data/**"),
+                arguments.toString());
+    }
+
+    @Test
+    public void testScannerArgumentsPreferExclusionsOfScannerJsonParams() throws IOException {
+        Path projectDir = projectDir();
+        Files.writeString(projectDir.resolve("sonar-project.properties"), "sonar.exclusions=utils.bal\n",
+                StandardCharsets.UTF_8);
+        SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", false, projectDir,
+                Map.of("SONAR_SCANNER_JSON_PARAMS", "{\"sonar.exclusions\": \"generated/**\"}"));
+        plugin.init(context(false, Map.of()));
+
+        List<String> arguments = plugin.scannerArguments(REPORT, SonarPlatformPlugin.ReportTarget.BALLERINA_SENSOR);
+        Assert.assertTrue(arguments.contains(EXCLUSIONS + ",generated/**"), arguments.toString());
     }
 
     private static List<String> expectedArguments(String... arguments) {

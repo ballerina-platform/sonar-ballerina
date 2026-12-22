@@ -62,11 +62,17 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          awk -v heading="## [${VERSION%%-*}]" \
+            'index($0, heading) == 1 { found = 1; next } /^## \[/ { found = 0 } found' changelog.md > "$NOTES_FILE"
+          if [[ ! -s "$NOTES_FILE" ]]; then
+            echo "::warning::changelog.md has no section for ${VERSION%%-*}, so the release has no notes"
+          fi
           ASSETS=()
           for MODULE in sonar-ballerina-plugin sonar-platform-plugin; do
             JAR="$MODULE-$VERSION.jar"
             (cd "$MODULE/build/libs" && sha256sum "$JAR" > "$JAR.sha256")
             ASSETS+=("$MODULE/build/libs/$JAR" "$MODULE/build/libs/$JAR.sha256")
           done
-          gh release create v$VERSION --title "sonar-ballerina-v$VERSION" $PRERELEASE_FLAG "${ASSETS[@]}"
+          gh release create v$VERSION --title "sonar-ballerina-v$VERSION" $PRERELEASE_FLAG --notes-file "$NOTES_FILE" "${ASSETS[@]}"
           gh pr create --base ${GITHUB_REF##*/} --title "[Automated] Sync ${GITHUB_REF##*/} after $VERSION release" --body "Sync ${GITHUB_REF##*/} after $VERSION release"

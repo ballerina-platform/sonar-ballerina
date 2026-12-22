@@ -18,6 +18,7 @@
 package io.ballerina.sonar;
 
 import com.sonarsource.scanner.engine.sensor.test.fixtures.SensorContextTester;
+import org.sonar.api.batch.fs.InputFile;
 import org.sonar.api.batch.fs.TextRange;
 import org.sonar.api.batch.rule.ActiveRule;
 import org.sonar.api.batch.rule.ActiveRules;
@@ -42,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -308,6 +310,42 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertTrue(context.allAdHocRules().isEmpty());
     }
 
+    @Test(description = "Test that a rule with the scope MAIN is not reported in test files, that a rule with the "
+            + "scope TEST is reported only there, and that any other rule is reported in both")
+    void testRulesAreReportedInTheirScope() throws IOException {
+        Path projectDir = project();
+        Files.createDirectory(projectDir.resolve("tests"));
+        Files.copy(projectDir.resolve("main.bal"), projectDir.resolve("tests").resolve("main_test.bal"));
+        Map<String, String> scopes = new HashMap<>(Map.of("ballerina:1", "MAIN", "ballerina:2", "TEST",
+                "ballerina:3", "ALL"));
+        scopes.put("ballerina:4", null);
+        String results = scopes.keySet().stream().sorted()
+                .flatMap(ruleId -> Stream.of("main.bal", "tests/main_test.bal").map(file -> """
+                        {"ruleId": "__rule__", "message": {"text": "Message"},
+                         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "__file__"},
+                           "region": {"startLine": 17}}}]}""".replace("__rule__", ruleId).replace("__file__", file)))
+                .collect(Collectors.joining(","));
+        Path reportFile = Files.writeString(projectDir.resolve(SARIF_REPORT), """
+                {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Ballerina Scan Tool"}},
+                 "results": [__results__]}]}""".replace("__results__", results), StandardCharsets.UTF_8);
+        SensorContextTester context = context(projectDir);
+        context.fileSystem().add(createInputFileFromPath(projectDir, "tests/main_test.bal", InputFile.Type.TEST));
+        Map<RuleKey, String> internalKeys = new HashMap<>();
+        scopes.forEach((ruleId, scope) -> internalKeys.put(RuleKey.of(Constants.RULE_REPOSITORY_KEY, ruleId), scope));
+        context.setActiveRules(new TestActiveRules(internalKeys));
+        context.settings().setProperty(Constants.SARIF_REPORT_PATH, reportFile.toString());
+
+        sensor().execute(context);
+
+        Assert.assertEquals(context.allIssues().stream()
+                        .map(issue -> issue.ruleKey().rule() + " " + issue.primaryLocation().inputComponent().key())
+                        .sorted().toList(),
+                List.of("ballerina:1 moduleKey:main.bal", "ballerina:2 moduleKey:tests/main_test.bal",
+                        "ballerina:3 moduleKey:main.bal", "ballerina:3 moduleKey:tests/main_test.bal",
+                        "ballerina:4 moduleKey:main.bal", "ballerina:4 moduleKey:tests/main_test.bal"));
+        Assert.assertTrue(context.allExternalIssues().isEmpty());
+    }
+
     @Test(description = "Test that a rule ID is a Ballerina rule as the scan tool decides the source of an issue")
     void testIsBallerinaRule() {
         Assert.assertTrue(BallerinaSensor.isBallerinaRule("ballerina:1"));
@@ -564,8 +602,8 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         SensorContextTester context = SensorContextTester.create(projectDir);
         context.fileSystem().add(createInputFileFromPath(projectDir, "main.bal"));
         context.setActiveRules(new TestActiveRules(Arrays.stream(activeRuleIds)
-                .map(ruleId -> RuleKey.of(Constants.RULE_REPOSITORY_KEY, ruleId))
-                .collect(Collectors.toSet())));
+                .collect(Collectors.toMap(ruleId -> RuleKey.of(Constants.RULE_REPOSITORY_KEY, ruleId),
+                        ruleId -> "ALL"))));
         return context;
     }
 
@@ -590,15 +628,15 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         Assert.assertEquals(textRange.end().lineOffset(), endLineOffset);
     }
 
-    private record TestActiveRules(Set<RuleKey> ruleKeys) implements ActiveRules {
+    private record TestActiveRules(Map<RuleKey, String> internalKeys) implements ActiveRules {
         @Override
         public ActiveRule find(RuleKey ruleKey) {
-            return ruleKeys.contains(ruleKey) ? new TestActiveRule(ruleKey) : null;
+            return internalKeys.containsKey(ruleKey) ? new TestActiveRule(ruleKey, internalKeys.get(ruleKey)) : null;
         }
 
         @Override
         public Collection<ActiveRule> findAll() {
-            return ruleKeys.stream().<ActiveRule>map(TestActiveRule::new).toList();
+            return internalKeys.keySet().stream().map(this::find).toList();
         }
 
         @Override
@@ -617,7 +655,7 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         }
     }
 
-    private record TestActiveRule(RuleKey ruleKey) implements ActiveRule {
+    private record TestActiveRule(RuleKey ruleKey, String internalKey) implements ActiveRule {
         @Override
         public String severity() {
             return Severity.MAJOR.name();
@@ -636,11 +674,6 @@ public class BallerinaSensorTest extends AbstractSensorTest {
         @Override
         public Map<String, String> params() {
             return Map.of();
-        }
-
-        @Override
-        public String internalKey() {
-            return null;
         }
 
         @Override

@@ -83,6 +83,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String SOURCES = "sonar.sources";
     private static final Duration STOP_TIMEOUT = Duration.ofSeconds(10);
     private static final String INCLUSIONS = "sonar.inclusions";
+    private static final String EXCLUSIONS = "sonar.exclusions";
+    private static final String TEST_EXCLUSIONS = "sonar.test.exclusions";
     private static final String HOST_URL = "sonar.host.url";
     private static final String TOKEN = "sonar.token";
     private static final String LEGACY_TOKEN = "sonar.login";
@@ -94,6 +96,8 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
     private static final String ENV_PLACEHOLDER_PREFIX = "env.";
     private static final String DEFAULT_HOST_URL = "http://localhost:9000";
     private static final String PATH_ENV = "PATH";
+    private static final String PATH_EXTENSIONS_ENV = "PATHEXT";
+    private static final String DEFAULT_PATH_EXTENSIONS = ".COM;.EXE;.BAT;.CMD";
     private static final Path SCANNER_PROPERTIES_FILE = Path.of("conf", "sonar-scanner.properties");
     private static final Pattern PLAIN_COMMAND_NAME = Pattern.compile("[A-Za-z0-9._-]+");
     private static final String NON_BALLERINA_FILES = String.join(",", "**/*.java", "**/*.xml", "**/*.yaml",
@@ -246,7 +250,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
      * The package version in {@code Ballerina.toml} becomes {@code sonar.projectVersion}. The Ballerina test
      * directories are indexed as test code, and left out of the main code, since a file cannot be both. The Ballerina
      * files of the whole project are the main code, unless the user has set {@code sonar.sources}, or
-     * {@code sonar.inclusions} to choose other files.
+     * {@code sonar.inclusions} to choose other files. The exclusions the user has set are added to the default ones.
      *
      * @param report the SARIF report of the issues found
      * @param target where the report goes
@@ -254,7 +258,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
      */
     List<String> scannerArguments(Path report, ReportTarget target) {
         List<String> scannerArguments = new ArrayList<>();
-        scannerArguments.add("-Dsonar.exclusions=" + NON_BALLERINA_FILES + "," + TEST_DIRECTORIES);
+        scannerArguments.add(exclusionsArgument(EXCLUSIONS, NON_BALLERINA_FILES + "," + TEST_DIRECTORIES));
         if (configured(SOURCES).isEmpty()) {
             scannerArguments.add("-D" + SOURCES + "=.");
             if (configured(INCLUSIONS).isEmpty()) {
@@ -263,7 +267,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         }
         scannerArguments.add("-Dsonar.tests=.");
         scannerArguments.add("-Dsonar.test.inclusions=" + TEST_DIRECTORIES);
-        scannerArguments.add("-Dsonar.test.exclusions=" + NON_BALLERINA_FILES);
+        scannerArguments.add(exclusionsArgument(TEST_EXCLUSIONS, NON_BALLERINA_FILES));
         if (target == ReportTarget.BALLERINA_SENSOR) {
             scannerArguments.add("-D" + SARIF_REPORT_PATH + "=" + report);
         } else {
@@ -287,6 +291,11 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         return scannerArguments;
     }
 
+    private String exclusionsArgument(String property, String defaults) {
+        String exclusions = configured(property).map(value -> defaults + "," + value.trim()).orElse(defaults);
+        return "-D" + property + "=" + exclusions;
+    }
+
     static String csvField(String value) {
         if (value.indexOf(',') < 0 && value.indexOf('"') < 0 && value.indexOf('\n') < 0 && value.indexOf('\r') < 0) {
             return value;
@@ -299,6 +308,11 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
      * the scan results, so the scanner must not write to it.
      */
     private void runScanner(ProcessBuilder processBuilder, PrintStream log) {
+        // cmd.exe always starts, and exits with code 1 when it cannot find the scanner
+        if (windows && scannerExecutable().isEmpty()) {
+            throw new IllegalStateException("Unable to run " + scanner + ", which must be on the PATH: no such "
+                    + "command was found");
+        }
         Process process;
         try {
             process = processBuilder.start();
@@ -515,7 +529,7 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                 .orElseGet(Properties::new);
     }
 
-    private Optional<Path> scannerExecutable() {
+    Optional<Path> scannerExecutable() {
         Path scannerPath;
         try {
             scannerPath = Path.of(scanner);
@@ -526,13 +540,17 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
         if (scannerPath.getParent() != null) {
             candidates.add(projectDir.resolve(scannerPath));
         } else {
-            List<String> extensions = windows ? List.of(".bat", ".cmd", "") : List.of("");
-            for (String directory : pathEnvironment().split(File.pathSeparator)) {
-                if (directory.isBlank()) {
+            List<String> extensions = windows ? pathExtensions() : List.of("");
+            if (windows) {
+                extensions.forEach(extension -> candidates.add(projectDir.resolve(scanner + extension)));
+            }
+            for (String directory : environmentIgnoringCase(PATH_ENV).split(File.pathSeparator)) {
+                String entry = windows ? directory.replace("\"", "") : directory;
+                if (entry.isBlank()) {
                     continue;
                 }
                 try {
-                    Path dir = Path.of(directory.trim());
+                    Path dir = projectDir.resolve(entry.trim());
                     extensions.forEach(extension -> candidates.add(dir.resolve(scanner + extension)));
                 } catch (InvalidPathException ex) {
                     // A PATH entry that is not a path cannot hold the scanner
@@ -545,17 +563,25 @@ public class SonarPlatformPlugin implements StaticCodeAnalysisPlatformPlugin {
                 try {
                     return Optional.of(candidate.toRealPath());
                 } catch (IOException ex) {
-                    return Optional.empty();
+                    return Optional.of(candidate);
                 }
             }
         }
         return Optional.empty();
     }
 
+    private List<String> pathExtensions() {
+        String extensions = environmentIgnoringCase(PATH_EXTENSIONS_ENV);
+        return Stream.of((extensions.isBlank() ? DEFAULT_PATH_EXTENSIONS : extensions).split(";"))
+                .map(extension -> extension.trim().toLowerCase(Locale.ROOT))
+                .filter(extension -> !extension.isEmpty())
+                .toList();
+    }
+
     // Windows names the variable Path, and the copied environment no longer ignores the case of names
-    private String pathEnvironment() {
+    private String environmentIgnoringCase(String name) {
         return environment.entrySet().stream()
-                .filter(entry -> entry.getKey().equalsIgnoreCase(PATH_ENV))
+                .filter(entry -> entry.getKey().equalsIgnoreCase(name))
                 .map(Map.Entry::getValue)
                 .findFirst()
                 .orElse("");
