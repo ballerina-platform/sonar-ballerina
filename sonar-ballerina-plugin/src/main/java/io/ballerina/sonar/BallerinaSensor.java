@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.sonar.api.batch.fs.InputFile;
 import org.sonar.api.batch.fs.TextRange;
+import org.sonar.api.batch.rule.ActiveRule;
 import org.sonar.api.batch.rule.Severity;
 import org.sonar.api.batch.sensor.Sensor;
 import org.sonar.api.batch.sensor.SensorContext;
@@ -35,6 +36,7 @@ import org.sonar.api.batch.sensor.issue.NewIssue;
 import org.sonar.api.batch.sensor.issue.NewIssueLocation;
 import org.sonar.api.issue.impact.SoftwareQuality;
 import org.sonar.api.rule.RuleKey;
+import org.sonar.api.rule.RuleScope;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -118,12 +120,12 @@ class BallerinaSensor implements Sensor {
             throw new IllegalStateException("The Ballerina report " + reportPath + " is neither a SARIF 2.1 report "
                     + "nor a JSON array of issues; give the SARIF report that bal scan --report=sarif saves");
         }
-        InactiveRules inactiveRules = new InactiveRules();
+        SkippedRules skippedRules = new SkippedRules();
         for (ReportedIssue issue : issues) {
-            report(context, issue, resolver, inactiveRules);
+            report(context, issue, resolver, skippedRules);
         }
         resolver.logSkipped(logger);
-        inactiveRules.log(logger);
+        skippedRules.log(logger);
     }
 
     /**
@@ -200,17 +202,24 @@ class BallerinaSensor implements Sensor {
     }
 
     private void report(SensorContext context, ReportedIssue issue, InputFileResolver resolver,
-                        InactiveRules inactiveRules) {
+                        SkippedRules skippedRules) {
         RuleKey ruleKey = RuleKey.of(RULE_REPOSITORY_KEY, issue.ruleId());
         boolean builtIn = switch (issue.origin()) {
             case BUILT_IN -> true;
             case EXTERNAL -> false;
             case UNKNOWN -> isBallerinaRule(issue.ruleId());
         };
-        // SonarQube drops the issue of an inactive rule without a word, so it is skipped here and logged
-        if (builtIn && context.activeRules().find(ruleKey) == null) {
-            inactiveRules.add(issue.ruleId(), bundledRuleKeys.contains(issue.ruleId()));
-            return;
+        if (builtIn) {
+            ActiveRule activeRule = context.activeRules().find(ruleKey);
+            // SonarQube drops the issue of an inactive rule without a word, so it is skipped here and logged
+            if (activeRule == null) {
+                skippedRules.addInactive(issue.ruleId(), bundledRuleKeys.contains(issue.ruleId()));
+                return;
+            }
+            if (!appliesTo(activeRule, issue.inputFile())) {
+                skippedRules.addOutOfScope(issue.ruleId());
+                return;
+            }
         }
         try {
             if (builtIn) {
@@ -241,19 +250,34 @@ class BallerinaSensor implements Sensor {
         return BALLERINA_ORGS.contains(ruleId.substring(0, slash));
     }
 
+    private static boolean appliesTo(ActiveRule rule, InputFile file) {
+        RuleScope otherScope = file.type() == InputFile.Type.TEST ? RuleScope.MAIN : RuleScope.TEST;
+        return !otherScope.name().equals(rule.internalKey());
+    }
+
     /**
-     * Counts the issues skipped because their rule is not active, split by whether the plugin ships the rule: one it
-     * ships is most likely deactivated in the quality profile, and one it does not may be missing from the server.
+     * Counts the issues skipped because their rule does not apply to the kind of their file, or is not active. The
+     * latter are split by whether the plugin ships the rule: one it ships is most likely deactivated in the quality
+     * profile, and one it does not may be missing from the server.
      */
-    private static final class InactiveRules {
+    private static final class SkippedRules {
         private final Map<String, Integer> shipped = new TreeMap<>();
         private final Map<String, Integer> notShipped = new TreeMap<>();
+        private final Map<String, Integer> outOfScope = new TreeMap<>();
 
-        void add(String ruleId, boolean bundled) {
+        void addInactive(String ruleId, boolean bundled) {
             (bundled ? shipped : notShipped).merge(ruleId, 1, Integer::sum);
         }
 
+        void addOutOfScope(String ruleId) {
+            outOfScope.merge(ruleId, 1, Integer::sum);
+        }
+
         void log(Logger logger) {
+            if (!outOfScope.isEmpty()) {
+                logger.info("Skipped {} Ballerina issues of rules that apply only to main files, or only to test "
+                        + "files: {}", total(outOfScope), outOfScope);
+            }
             if (!shipped.isEmpty()) {
                 logger.info("Skipped {} Ballerina issues of rules that the quality profile does not activate: {}",
                         total(shipped), shipped);

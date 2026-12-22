@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import static io.ballerina.sonar.Constants.LANGUAGE_KEY;
 import static io.ballerina.sonar.Constants.RULE_REPOSITORY_KEY;
@@ -75,6 +76,28 @@ public class BallerinaRulesDefinitionTest {
         String howToFix = rule.ruleDescriptionSections().get(1).getHtmlContent();
         Assert.assertTrue(howToFix.contains("AES: use GCM mode"), howToFix);
         Assert.assertTrue(howToFix.contains("data-diff-type=\"compliant\""), howToFix);
+    }
+
+    @Test(description = "The scope of a rule is its internal key too, which the sensor reads")
+    void testScopeIsInternalKey() throws SonarBallerinaException {
+        List<RuleMetadata> rules = RuleInfoParser.parse("""
+                {"schemaVersion": "1.2", "rules": [
+                  {"key": "ballerina:1", "name": "Main rule", "kind": "CODE_SMELL", "severity": "LOW",
+                   "extensions": {"sonar": {"scope": "MAIN"}}},
+                  {"key": "ballerina:2", "name": "Test rule", "kind": "CODE_SMELL", "severity": "LOW",
+                   "extensions": {"sonar": {"scope": "TESTS"}}},
+                  {"key": "ballerina:3", "name": "Any rule", "kind": "CODE_SMELL", "severity": "LOW"}
+                ]}""");
+        RulesDefinition.Context context = new RulesDefinitionContext();
+        RulesDefinition.NewRepository newRepository = context.createRepository(RULE_REPOSITORY_KEY, LANGUAGE_KEY);
+        rules.forEach(rule -> BallerinaRulesDefinition.defineRule(newRepository, rule));
+        newRepository.done();
+
+        RulesDefinition.Repository repository = context.repository(RULE_REPOSITORY_KEY);
+        Assert.assertNotNull(repository);
+        Assert.assertEquals(repository.rules().stream()
+                        .collect(Collectors.toMap(RulesDefinition.Rule::key, RulesDefinition.Rule::internalKey)),
+                Map.of("ballerina:1", "MAIN", "ballerina:2", "TEST", "ballerina:3", "ALL"));
     }
 
     private static String readBundledRuleInfo() throws IOException {

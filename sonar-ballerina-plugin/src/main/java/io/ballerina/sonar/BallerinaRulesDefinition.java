@@ -66,6 +66,7 @@ public class BallerinaRulesDefinition implements RulesDefinition {
                 .setStatus(rule.status())
                 .setSeverity(rule.severity())
                 .setScope(rule.scope())
+                .setInternalKey(rule.scope().name())
                 .addTags(rule.tags().toArray(String[]::new));
         rule.impacts().forEach(newRule::addDefaultImpact);
         if (rule.cleanCodeAttribute() != null) {
