@@ -310,9 +310,10 @@ public class SonarPlatformPluginTest {
     public void testScannerInCurrentDirectorySkippedWhenCmdSkipsIt() throws IOException {
         Path projectDir = projectDir();
         Files.createFile(projectDir.resolve("sonar-scanner.bat"));
-        Path scanner = Files.createFile(projectDir().resolve("sonar-scanner.bat"));
+        Path bin = projectDir();
+        Path scanner = Files.createFile(bin.resolve("sonar-scanner.bat"));
         SonarPlatformPlugin plugin = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
-                Map.of("NODEFAULTCURRENTDIRECTORYINEXEPATH", "1", "Path", scanner.getParent().toString()));
+                Map.of("NODEFAULTCURRENTDIRECTORYINEXEPATH", "1", "Path", bin.toString()));
         Assert.assertEquals(plugin.scannerExecutable().orElseThrow(), scanner.toRealPath());
 
         SonarPlatformPlugin currentDirectoryOnPath = new SonarPlatformPlugin("sonar-scanner", true, projectDir,
